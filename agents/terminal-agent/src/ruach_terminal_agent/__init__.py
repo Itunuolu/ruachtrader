@@ -1,0 +1,3 @@
+TERMINAL_AGENT_CAPABILITY_STATUS = "mt5-control-not-implemented"
+
+__all__ = ["TERMINAL_AGENT_CAPABILITY_STATUS"]

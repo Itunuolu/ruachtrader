@@ -1,0 +1,13 @@
+.git
+.venv
+node_modules
+dist
+coverage
+.next
+**/next-env.d.ts
+playwright-report
+test-results
+apps/mobile
+docs/*.md
+packages/database/src/generated
+package-lock.json

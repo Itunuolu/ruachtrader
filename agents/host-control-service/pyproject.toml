@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ruach-host-control-service"
+version = "0.1.0"
+description = "RuachTrader privileged host-control boundary foundation"
+requires-python = ">=3.12"
+dependencies = ["ruach-agent-common==0.1.0"]
+
+[project.scripts]
+ruach-host-control-service = "ruach_host_control_service.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ruach_host_control_service = ["py.typed"]

@@ -1,0 +1,29 @@
+[tool.pytest.ini_options]
+addopts = "-q --import-mode=importlib"
+testpaths = [
+  "agents/common/tests",
+  "agents/host-control-service/tests",
+  "agents/simulated-terminal-agent/tests",
+  "agents/terminal-agent/tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "UP"]
+
+[tool.mypy]
+check_untyped_defs = true
+disallow_any_generics = true
+disallow_incomplete_defs = true
+disallow_untyped_defs = true
+explicit_package_bases = true
+no_implicit_optional = true
+no_implicit_reexport = true
+strict_equality = true
+warn_redundant_casts = true
+warn_return_any = true
+warn_unreachable = true
+warn_unused_configs = true

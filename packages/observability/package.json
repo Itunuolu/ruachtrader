@@ -1,0 +1,16 @@
+{
+  "name": "@ruach/observability",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && jest --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@ruach/contracts": "0.1.0"
+  }
+}

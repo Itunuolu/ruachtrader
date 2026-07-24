@@ -1,0 +1,46 @@
+# Environment files: examples are the only environment files tracked.
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# JavaScript / TypeScript
+node_modules/
+dist/
+coverage/
+.next/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Prisma generated output
+packages/database/src/generated/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.egg-info/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Flutter / Android
+apps/mobile/.dart_tool/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/.packages
+apps/mobile/build/
+apps/mobile/android/.gradle/
+apps/mobile/android/local.properties
+apps/mobile/android/key.properties
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local service data
+.local/

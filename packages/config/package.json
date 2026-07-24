@@ -1,0 +1,15 @@
+{
+  "name": "@ruach/config",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && jest --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
+  },
+  "dependencies": {
+    "zod": "4.4.3"
+  }
+}

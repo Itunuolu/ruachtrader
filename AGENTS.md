@@ -101,20 +101,152 @@ Do not claim that a check passed unless it was run successfully. If a required c
 
 ## Build and test commands
 
-The repository has not been scaffolded, so there are no authoritative build or test commands yet. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
+The repository is scaffolded. All commands below are verified and authoritative. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
 
-The first approved scaffolding milestone must update this section with exact, copy-pasteable commands and their working directories. At minimum, document commands for:
+Unless a subsection says otherwise, run commands from the repository root.
 
-- dependency installation and lockfile verification;
-- formatting, linting, and strict TypeScript type-checking;
-- Next.js dashboard development and production builds;
-- NestJS API development and production builds;
-- Prisma client generation, schema validation, migration checks, and test database setup;
-- Jest unit and integration tests;
-- Playwright end-to-end tests;
-- Flutter dependency resolution, formatting, analysis, tests, and Android builds;
-- Python environment setup, linting or static analysis, and Pytest;
-- Docker Compose configuration validation, startup, health checks, and shutdown;
-- any repository-wide command that runs all required checks.
+### Dependency installation and lockfile verification
 
-Once those commands exist, contributors must run all commands relevant to their change before finishing a task and record the commands and outcomes in the final structured report.
+```powershell
+npm ci
+py -3.12 -m venv .venv
+.\.venv\Scripts\python -m pip install --upgrade pip
+.\.venv\Scripts\python -m pip install --requirement requirements-dev.txt
+.\.venv\Scripts\python -m pip install -e agents/common -e agents/terminal-agent -e agents/simulated-terminal-agent -e agents/host-control-service
+Push-Location apps/mobile
+flutter pub get --enforce-lockfile
+Pop-Location
+```
+
+Activate the Python environment before running root Python scripts:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+### Repository-wide formatting, linting, typing, builds, and tests
+
+```powershell
+npm run format
+npm run format:check
+npm run lint
+npm run typecheck
+npm run build
+npm test
+npm run check
+```
+
+`npm run check` is the non-mutating aggregate. Run `npm run format` first when
+files need formatting. It validates Prisma and the migration diff but does not
+start infrastructure or mutate a database.
+
+On machines without Flutter SDK, run the subset without mobile checks:
+`npm run format:check:node && npm run format:check:python && npm run lint:node && npm run lint:python && npm run typecheck && npm run db:validate && npm run db:migration:check && npm run build:node && npm run build:python && npm run test:node && npm run test:python && npm run infra:validate`
+
+### Next.js administration dashboard
+
+```powershell
+npm run dev:admin
+npm run typecheck --workspace @ruach/admin
+npm run build --workspace @ruach/admin
+npm run test --workspace @ruach/admin
+```
+
+### NestJS API
+
+```powershell
+npm run dev:api
+npm run typecheck --workspace @ruach/api
+npm run build --workspace @ruach/api
+npm run test --workspace @ruach/api
+```
+
+The API's only explicitly public M1 endpoints are `GET /health/live` and
+`GET /health/ready`.
+
+### BullMQ workers
+
+```powershell
+npm run dev:worker
+npm run dev:notification-worker
+npm run build --workspace @ruach/worker --workspace @ruach/notification-worker
+npm run test --workspace @ruach/worker --workspace @ruach/notification-worker
+```
+
+### Prisma and local test database
+
+```powershell
+npm run db:generate
+npm run db:validate
+npm run db:migration:check
+npm run infra:up
+npm run db:test:setup
+npm run db:seed
+```
+
+`db:test:setup` rejects non-local URLs and database names that do not end in
+`_test`. No product models or migrations exist in Milestone 1.
+
+### Jest and Playwright
+
+```powershell
+npm run test:node
+npm run test --workspace @ruach/e2e
+```
+
+The Playwright M1 smoke test does not launch a browser. Install browser binaries
+only when an approved browser-based test is added.
+
+### Flutter Android application
+
+Run these commands from `apps/mobile`:
+
+```powershell
+flutter pub get --enforce-lockfile
+dart format lib test
+dart format --output=none --set-exit-if-changed lib test
+flutter analyze
+flutter test
+flutter build apk --debug
+```
+
+The build requires JDK 17 and Android SDK Platform 36. Release signing and
+production Android builds are not authorized in this milestone.
+
+### Python agents
+
+After activating `.venv`, run from the repository root:
+
+```powershell
+python -m ruff format agents
+python -m ruff format --check agents
+python -m ruff check agents
+python -m mypy -p ruach_agent_common -p ruach_terminal_agent -p ruach_simulated_terminal_agent -p ruach_host_control_service
+python -m compileall -q agents
+python -m pytest agents
+```
+
+Run foundation processes only when their health ports are free:
+
+```powershell
+python -m ruach_terminal_agent
+python -m ruach_simulated_terminal_agent
+python -m ruach_host_control_service
+```
+
+### Docker Compose infrastructure
+
+```powershell
+npm run infra:validate
+npm run infra:up
+docker compose --env-file .env.example ps --all
+npm run db:test:setup
+npm run db:seed
+npm run infra:down
+```
+
+`infra:up` waits for PostgreSQL, Redis, MinIO, Mailpit, and ClamAV to become
+healthy, then creates or verifies the private local artifact bucket.
+
+Contributors must run every command relevant to their change before finishing
+and record commands and outcomes in the final structured report.

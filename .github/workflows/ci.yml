@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check:node
+      - run: npm run lint:node
+      - run: npm run typecheck:node
+      - run: npm run db:validate
+      - run: npm run db:migration:check
+      - run: npm run build:node
+      - run: npm run test:node
+
+  python:
+    name: Python checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install --requirement requirements-dev.txt
+      - run: python -m pip install -e agents/common -e agents/terminal-agent -e agents/simulated-terminal-agent -e agents/host-control-service
+      - run: python -m ruff format --check agents
+      - run: python -m ruff check agents
+      - run: python -m mypy -p ruach_agent_common -p ruach_terminal_agent -p ruach_simulated_terminal_agent -p ruach_host_control_service
+      - run: python -m compileall -q agents
+      - run: python -m pytest agents
+
+  flutter:
+    name: Flutter checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.7
+          cache: true
+      - working-directory: apps/mobile
+        run: flutter pub get --enforce-lockfile
+      - working-directory: apps/mobile
+        run: dart format --output=none --set-exit-if-changed lib test
+      - working-directory: apps/mobile
+        run: flutter analyze
+      - working-directory: apps/mobile
+        run: flutter test
+      - working-directory: apps/mobile
+        run: flutter build apk --debug
+
+  infrastructure:
+    name: Local infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run infra:validate
+      - run: npm run infra:up
+      - run: npm run db:test:setup
+      - run: npm run db:seed
+      - if: always()
+        run: npm run infra:down
