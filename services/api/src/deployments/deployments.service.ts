@@ -1,0 +1,1132 @@
+import crypto from 'node:crypto';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  ConflictException,
+} from '@nestjs/common';
+import { Queue } from 'bullmq';
+import type {
+  PrismaClient,
+  Prisma,
+  DeploymentStatus,
+  CommandStatus,
+  RiskPolicyStatus,
+} from '@ruach/database' with {
+  'resolution-mode': 'import',
+};
+import type { AuditSink } from '@ruach/audit';
+import { DI_TOKENS } from '../common/di-tokens.js';
+import type { CreateDeploymentInput } from './dto/create-deployment.dto.js';
+import type { AdmitCommandInput } from './dto/admit-command.dto.js';
+import type { UpdateRiskPolicyInput, CreateRiskPolicyInput } from './dto/risk-policy.dto.js';
+
+const DEPLOYMENT_INCLUDE = {
+  account: { select: { accountLabel: true } },
+  artifact: { select: { displayName: true, originalFilename: true } },
+} as const;
+
+const RUNTIME_MANIFEST_DIGEST = /^[0-9a-f]{64}$/;
+
+const SAFETY_COMMANDS = new Set([
+  'STOP_EA',
+  'DISABLE_AUTOMATED_TRADING',
+  'TERMINATE_DEPLOYMENT',
+  'CLOSE_ALL',
+]);
+
+const COMMAND_STATE_PRECONDITIONS: Record<string, DeploymentStatus[]> = {
+  PROVISION: ['PENDING'] as DeploymentStatus[],
+  INSTALL_EA: ['PENDING'] as DeploymentStatus[],
+  START_EA: ['STOPPED'] as DeploymentStatus[],
+  STOP_EA: ['RUNNING', 'QUARANTINED'] as DeploymentStatus[],
+  RESTART_TERMINAL: ['RUNNING', 'STOPPED'] as DeploymentStatus[],
+  DISABLE_AUTOMATED_TRADING: ['RUNNING', 'QUARANTINED'] as DeploymentStatus[],
+  ENABLE_AUTOMATED_TRADING: ['RUNNING'] as DeploymentStatus[],
+  CANCEL_PENDING_ORDERS: ['RUNNING', 'STOPPED', 'QUARANTINED'] as DeploymentStatus[],
+  CLOSE_POSITION: ['RUNNING'] as DeploymentStatus[],
+  CLOSE_ALL: ['RUNNING', 'QUARANTINED'] as DeploymentStatus[],
+  COLLECT_SNAPSHOT: ['RUNNING', 'STOPPED'] as DeploymentStatus[],
+  TERMINATE_DEPLOYMENT: ['RUNNING', 'STOPPED', 'QUARANTINED'] as DeploymentStatus[],
+};
+
+@Injectable()
+export class DeploymentsService {
+  public constructor(
+    @Inject(DI_TOKENS.PRISMA_CLIENT) private readonly prisma: PrismaClient,
+    @Inject(DI_TOKENS.AUDIT_SINK) private readonly auditSink: AuditSink,
+    @Inject(DI_TOKENS.CONTROL_QUEUE) private readonly controlQueue: Queue,
+  ) {}
+
+  private async fetchWithIncludes(id: string) {
+    return this.prisma.deployment.findUnique({
+      where: { id },
+      include: DEPLOYMENT_INCLUDE,
+    });
+  }
+
+  private enrich(dep: Awaited<ReturnType<typeof this.fetchWithIncludes>>) {
+    if (!dep) return null;
+    const { account, artifact, ...rest } = dep;
+    return {
+      ...rest,
+      accountLabel: account?.accountLabel ?? '',
+      artifactName: artifact?.displayName ?? '',
+      originalFilename: artifact?.originalFilename ?? '',
+    };
+  }
+
+  public async create(userId: string, input: CreateDeploymentInput) {
+    const account = await this.prisma.tradingAccount.findUnique({
+      where: { id: input.accountId },
+      include: { brokerServer: { include: { broker: true } } },
+    });
+    if (!account || account.userId !== userId) {
+      throw new ForbiddenException('Account not found or access denied');
+    }
+    if (
+      account.status === 'REMOVED' ||
+      !account.brokerServer.isDemo ||
+      account.brokerServer.name !== 'Deriv-Demo' ||
+      account.brokerServer.broker.name !== 'Deriv' ||
+      account.brokerServer.broker.status !== 'ACTIVE'
+    ) {
+      throw new ForbiddenException('Only an active Deriv-Demo account can be deployed');
+    }
+
+    const artifact = await this.prisma.eaArtifact.findUnique({
+      where: { id: input.artifactId },
+      include: { settings: true },
+    });
+    if (!artifact || artifact.userId !== userId) {
+      throw new ForbiddenException('Artifact not found or access denied');
+    }
+
+    if (artifact.status !== 'READY') {
+      throw new ForbiddenException('Artifact is not ready for deployment');
+    }
+
+    let eaStorageKey = artifact.storageKey;
+    let eaSha256 = artifact.sha256;
+    if (input.versionId) {
+      const version = await this.prisma.eaVersion.findUnique({
+        where: { id: input.versionId },
+      });
+      if (!version || version.eaArtifactId !== artifact.id) {
+        throw new ForbiddenException('EA version not found or access denied');
+      }
+      eaStorageKey = version.storageKey;
+      eaSha256 = version.sha256;
+    }
+    if (!eaSha256) {
+      throw new ForbiddenException('Artifact is missing its verified SHA-256 digest');
+    }
+    if (input.setFileName && (!artifact.settings || !artifact.settings.sha256)) {
+      throw new ForbiddenException('The selected EA has no approved settings artifact');
+    }
+
+    const creation = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.deployment.create({
+        data: {
+          userId,
+          accountId: input.accountId,
+          artifactId: input.artifactId,
+          versionId: input.versionId ?? null,
+          setFileName: input.setFileName ?? null,
+          symbol: input.symbol,
+          timeframe: input.timeframe,
+          status: 'PROVISIONING',
+        },
+      });
+
+      const expiresAt = new Date(Date.now() + 3600000);
+      const provisionCommand = await tx.deploymentCommand.create({
+        data: {
+          deploymentId: created.id,
+          commandType: 'PROVISION',
+          status: 'CREATED' as CommandStatus,
+          payload: {} as Prisma.InputJsonValue,
+          issuedAt: new Date(),
+          expiresAt,
+          idempotencyScope: `PROVISION:${created.id}`,
+          idempotencyKeyHash: `provision-${created.id}`,
+        },
+      });
+      const installCommand = await tx.deploymentCommand.create({
+        data: {
+          deploymentId: created.id,
+          commandType: 'INSTALL_EA',
+          status: 'CREATED' as CommandStatus,
+          payload: {
+            eaStorageKey,
+            eaSha256,
+            ...(input.setFileName && artifact.settings
+              ? {
+                  settingsStorageKey: artifact.settings.storageKey,
+                  settingsSha256: artifact.settings.sha256,
+                }
+              : {}),
+            symbol: input.symbol,
+            timeframe: input.timeframe,
+          } as Prisma.InputJsonValue,
+          issuedAt: new Date(),
+          expiresAt,
+          idempotencyScope: `INSTALL_EA:${created.id}`,
+          idempotencyKeyHash: `install-ea-${created.id}`,
+        },
+      });
+      return {
+        deployment: created,
+        provisionCommandId: provisionCommand.id,
+        installCommandId: installCommand.id,
+      };
+    });
+
+    await Promise.all([
+      this.controlQueue.add(
+        'provision',
+        {
+          commandId: creation.provisionCommandId,
+          deploymentId: creation.deployment.id,
+          commandType: 'PROVISION',
+        },
+        {
+          jobId: `provision-${creation.deployment.id}`,
+          attempts: 20,
+          backoff: { type: 'exponential', delay: 1000 },
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      ),
+      this.controlQueue.add(
+        'install-ea',
+        {
+          commandId: creation.installCommandId,
+          deploymentId: creation.deployment.id,
+          commandType: 'INSTALL_EA',
+        },
+        {
+          jobId: `install-ea-${creation.deployment.id}`,
+          attempts: 20,
+          backoff: { type: 'exponential', delay: 1000 },
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      ),
+    ]);
+
+    if (input.riskPolicyId) {
+      const policy = await this.prisma.riskPolicy.findUnique({ where: { id: input.riskPolicyId } });
+      if (policy && policy.deploymentId === null) {
+        await this.prisma.riskPolicy.update({
+          where: { id: input.riskPolicyId },
+          data: { deploymentId: creation.deployment.id },
+        });
+      }
+    }
+
+    await this.auditSink.append({
+      action: 'DEPLOYMENT_CREATED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'DEPLOYMENT',
+      targetId: creation.deployment.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+    });
+
+    return this.enrich(await this.fetchWithIncludes(creation.deployment.id));
+  }
+
+  public async findByUser(userId: string) {
+    const deps = await this.prisma.deployment.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      include: DEPLOYMENT_INCLUDE,
+    });
+    return deps.map((d) => {
+      const enriched = this.enrich(d);
+      if (!enriched) {
+        throw new Error('Deployment enrichment failed');
+      }
+      return enriched;
+    });
+  }
+
+  public async findById(userId: string, deploymentId: string) {
+    const dep = await this.fetchWithIncludes(deploymentId);
+    if (!dep || dep.userId !== userId) {
+      throw new NotFoundException('Deployment not found');
+    }
+    const enriched = this.enrich(dep);
+    if (!enriched) {
+      throw new Error('Deployment enrichment failed');
+    }
+    return enriched;
+  }
+
+  public async updateStatus(userId: string, deploymentId: string, status: DeploymentStatus) {
+    const dep = await this.findById(userId, deploymentId);
+    await this.prisma.deployment.update({
+      where: { id: deploymentId },
+      data: { status, version: dep.version + 1 },
+    });
+    return this.findById(userId, deploymentId);
+  }
+
+  public async admitCommand(
+    userId: string,
+    deploymentId: string,
+    input: AdmitCommandInput,
+    idempotencyKey?: string,
+  ) {
+    const dep = await this.fetchWithIncludes(deploymentId);
+    if (!dep || dep.userId !== userId) {
+      throw new NotFoundException('Deployment not found');
+    }
+
+    const allowedStates = COMMAND_STATE_PRECONDITIONS[input.type];
+    if (!allowedStates) {
+      throw new ForbiddenException(`Unknown command type: ${input.type}`);
+    }
+
+    if (!allowedStates.includes(dep.status as DeploymentStatus)) {
+      throw new ConflictException(
+        `Command ${input.type} not allowed in deployment state ${dep.status}`,
+      );
+    }
+
+    const activeCriticalIncidents = await this.prisma.riskIncident.count({
+      where: {
+        deploymentId,
+        severity: 'CRITICAL',
+        status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+      },
+    });
+    if (activeCriticalIncidents > 0) {
+      const allowedCriticalCommands: ReadonlySet<string> = new Set([
+        'STOP_EA',
+        'DISABLE_AUTOMATED_TRADING',
+        'TERMINATE_DEPLOYMENT',
+        'CLOSE_ALL',
+      ]);
+      if (!allowedCriticalCommands.has(input.type)) {
+        throw new ConflictException(
+          `Cannot admit ${input.type}: deployment has active CRITICAL risk incidents`,
+        );
+      }
+    }
+
+    const activeHighIncidents = await this.prisma.riskIncident.count({
+      where: {
+        deploymentId,
+        severity: 'HIGH',
+        status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+      },
+    });
+    if (activeHighIncidents > 0) {
+      const blockedHighCommands: ReadonlySet<string> = new Set([
+        'START_EA',
+        'ENABLE_AUTOMATED_TRADING',
+      ]);
+      if (blockedHighCommands.has(input.type)) {
+        throw new ConflictException(
+          `Cannot admit ${input.type}: deployment has active HIGH risk incidents`,
+        );
+      }
+    }
+
+    if (input.expectedVersion && dep.version !== input.expectedVersion) {
+      throw new ConflictException(
+        `Deployment version mismatch: expected ${input.expectedVersion}, current ${dep.version}`,
+      );
+    }
+
+    if (input.type === 'START_EA' && Object.keys(input.parameters).length > 0) {
+      throw new ForbiddenException('START_EA parameters are service-owned');
+    }
+    let commandPayload = input.parameters;
+    if (input.type === 'START_EA') {
+      commandPayload = await this.runtimeManifestPayload(deploymentId, dep.terminalInstanceId);
+      await this.assertActivationReadiness(deploymentId, dep.terminalInstanceId);
+    }
+
+    if (idempotencyKey) {
+      const existing = await this.prisma.deploymentCommand.findUnique({
+        where: { idempotencyKeyHash: idempotencyKey },
+      });
+      if (existing) {
+        if (existing.deploymentId !== deploymentId) {
+          throw new ConflictException('Idempotency key reused for a different deployment');
+        }
+        return existing;
+      }
+    }
+
+    const rawKey = idempotencyKey ?? `${input.type.toLowerCase()}-${deploymentId}-${Date.now()}`;
+
+    const [command] = await this.prisma.$transaction(async (tx) => {
+      const currentDep = await tx.deployment.findUnique({
+        where: { id: deploymentId },
+        select: { controlPlaneEpoch: true, safetyEpoch: true, version: true },
+      });
+      if (!currentDep) throw new NotFoundException('Deployment not found');
+
+      let safetyEpoch = currentDep.safetyEpoch;
+      if (SAFETY_COMMANDS.has(input.type)) {
+        safetyEpoch = currentDep.safetyEpoch + 1;
+        await tx.deployment.update({
+          where: { id: deploymentId },
+          data: { safetyEpoch, version: currentDep.version + 1 },
+        });
+      }
+
+      const c = await tx.deploymentCommand.create({
+        data: {
+          deploymentId,
+          commandType: input.type,
+          terminalInstanceId: dep.terminalInstanceId,
+          status: 'CREATED' as CommandStatus,
+          payload: commandPayload as Prisma.InputJsonValue,
+          payloadSchemaVersion: 1,
+          controlPlaneEpoch: currentDep.controlPlaneEpoch,
+          safetyEpoch,
+          issuedAt: new Date(),
+          expiresAt: new Date(Date.now() + 3600000),
+          idempotencyScope: `${input.type}:${deploymentId}`,
+          idempotencyKeyHash: rawKey,
+          correlationId: crypto.randomUUID(),
+        },
+      });
+
+      await tx.deploymentEvent.create({
+        data: {
+          deploymentId,
+          commandId: c.id,
+          eventType: 'COMMAND_CREATED',
+          sourceType: 'USER',
+          sourceId: userId,
+          occurredAt: new Date(),
+          correlationId: c.correlationId,
+          safePayload: { commandType: input.type } as Prisma.InputJsonValue,
+        },
+      });
+
+      return [c];
+    });
+
+    await this.controlQueue.add(
+      input.type.toLowerCase(),
+      { commandId: command.id, deploymentId, commandType: input.type },
+      {
+        jobId: rawKey,
+        removeOnComplete: true,
+        removeOnFail: false,
+      },
+    );
+
+    await this.auditSink.append({
+      action: `DEPLOYMENT_COMMAND_${input.type}`,
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'DEPLOYMENT_COMMAND',
+      targetId: command.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      ...(command.correlationId ? { correlationId: command.correlationId } : {}),
+      metadataSafe: {
+        commandType: input.type,
+        deploymentId,
+      },
+    });
+
+    return command;
+  }
+
+  public async getCommands(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.deploymentCommand.findMany({
+      where: { deploymentId },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  public async getCommand(userId: string, deploymentId: string, commandId: string) {
+    await this.findById(userId, deploymentId);
+    const cmd = await this.prisma.deploymentCommand.findUnique({
+      where: { id: commandId },
+    });
+    if (!cmd || cmd.deploymentId !== deploymentId) {
+      throw new NotFoundException('Command not found');
+    }
+    return cmd;
+  }
+
+  public async getEvents(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.deploymentEvent.findMany({
+      where: { deploymentId },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  public async start(userId: string, deploymentId: string) {
+    const deployment = await this.findById(userId, deploymentId);
+    if (deployment.status !== 'STOPPED') {
+      throw new ConflictException('EA can start only after demo verification and installation');
+    }
+    const payload = await this.runtimeManifestPayload(deploymentId, deployment.terminalInstanceId);
+    await this.assertActivationReadiness(deploymentId, deployment.terminalInstanceId);
+    await this.enqueueCommand(deploymentId, 'START_EA', payload);
+    return this.findById(userId, deploymentId);
+  }
+
+  public async stop(userId: string, deploymentId: string) {
+    const deployment = await this.findById(userId, deploymentId);
+    if (deployment.status !== 'RUNNING' && deployment.status !== 'QUARANTINED') {
+      throw new ConflictException('EA is not running');
+    }
+    await this.enqueueCommand(deploymentId, 'STOP_EA', {});
+    return this.findById(userId, deploymentId);
+  }
+
+  public async terminate(userId: string, deploymentId: string) {
+    const deployment = await this.findById(userId, deploymentId);
+    if (deployment.status === 'TERMINATED') {
+      return deployment;
+    }
+    await this.enqueueCommand(deploymentId, 'TERMINATE_DEPLOYMENT', {});
+    return this.findById(userId, deploymentId);
+  }
+
+  private async enqueueCommand(
+    deploymentId: string,
+    commandType: string,
+    payload: Record<string, unknown>,
+  ) {
+    const deployment = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      select: {
+        terminalInstanceId: true,
+        controlPlaneEpoch: true,
+        safetyEpoch: true,
+      },
+    });
+    if (!deployment) {
+      throw new NotFoundException('Deployment not found');
+    }
+    const rawKey = `${commandType.toLowerCase()}-${deploymentId}-${Date.now()}`;
+    const command = await this.prisma.deploymentCommand.create({
+      data: {
+        deploymentId,
+        terminalInstanceId: deployment.terminalInstanceId,
+        commandType,
+        status: 'CREATED' as CommandStatus,
+        payload: payload as Prisma.InputJsonValue,
+        controlPlaneEpoch: deployment.controlPlaneEpoch,
+        safetyEpoch: deployment.safetyEpoch,
+        issuedAt: new Date(),
+        expiresAt: new Date(Date.now() + 3600000),
+        idempotencyScope: `${commandType}:${deploymentId}`,
+        idempotencyKeyHash: rawKey,
+      },
+    });
+
+    await this.controlQueue.add(
+      commandType.toLowerCase(),
+      { commandId: command.id, deploymentId, commandType },
+      {
+        jobId: rawKey,
+        attempts: 20,
+        backoff: { type: 'exponential', delay: 1000 },
+        removeOnComplete: true,
+        removeOnFail: false,
+      },
+    );
+  }
+
+  private async runtimeManifestPayload(
+    deploymentId: string,
+    terminalInstanceId: string | null,
+  ): Promise<{
+    runtimeManifestDigest: string;
+    runtimeManifestGeneration: number;
+  }> {
+    if (!terminalInstanceId) {
+      throw new ConflictException('Deployment has no assigned terminal instance');
+    }
+    const terminal = await this.prisma.terminalInstance.findFirst({
+      where: {
+        id: terminalInstanceId,
+        deploymentId,
+      },
+      select: {
+        runtimeManifestDigest: true,
+        runtimeManifestGeneration: true,
+      },
+    });
+    if (
+      !terminal ||
+      terminal.runtimeManifestDigest === null ||
+      !RUNTIME_MANIFEST_DIGEST.test(terminal.runtimeManifestDigest) ||
+      terminal.runtimeManifestGeneration === null ||
+      !Number.isSafeInteger(terminal.runtimeManifestGeneration) ||
+      terminal.runtimeManifestGeneration < 1
+    ) {
+      throw new ConflictException(
+        'EA can start only after a trusted runtime manifest has been published',
+      );
+    }
+    return {
+      runtimeManifestDigest: terminal.runtimeManifestDigest,
+      runtimeManifestGeneration: terminal.runtimeManifestGeneration,
+    };
+  }
+
+  private async assertActivationReadiness(
+    deploymentId: string,
+    terminalInstanceId: string | null,
+  ): Promise<never> {
+    if (!terminalInstanceId) {
+      throw new ConflictException('M7 activation gate: terminal assignment is missing');
+    }
+    const terminal = await this.prisma.terminalInstance.findFirst({
+      where: { id: terminalInstanceId, deploymentId },
+      select: {
+        lastValidTelemetryAt: true,
+        hostId: true,
+        lastValidTelemetrySequence: true,
+        lastValidTelemetryDigest: true,
+        lastPassedRiskEvaluationAt: true,
+        lastPassedRiskEvaluationId: true,
+        lastPassedRiskSnapshotDigest: true,
+        lastPassedRiskPolicyVersion: true,
+        runtimeManifestDigest: true,
+        lastSafetyEvidenceAt: true,
+        lastSafetyEvidenceId: true,
+        lastSafetyEvidenceSequence: true,
+        lastSafetyTelemetryDigest: true,
+        lastSafetyManifestDigest: true,
+        lastSafetyEpoch: true,
+        lastSafetyEvidenceStatus: true,
+      },
+    });
+    if (
+      !terminal ||
+      terminal.lastValidTelemetryAt == null ||
+      terminal.lastValidTelemetrySequence == null ||
+      terminal.lastValidTelemetryDigest == null
+    ) {
+      throw new ConflictException('M7 activation gate: trusted telemetry is missing');
+    }
+    const ageMs = Date.now() - terminal.lastValidTelemetryAt.getTime();
+    if (ageMs < -5_000 || ageMs > 15_000) {
+      throw new ConflictException('M7 activation gate: trusted telemetry is stale');
+    }
+    const snapshot = await this.prisma.accountSnapshot.findUnique({
+      where: {
+        deploymentId_sequence: {
+          deploymentId,
+          sequence: terminal.lastValidTelemetrySequence,
+        },
+      },
+      select: {
+        terminalInstanceId: true,
+        payloadDigest: true,
+        connected: true,
+        isDemo: true,
+        accountMode: true,
+      },
+    });
+    if (
+      !snapshot ||
+      snapshot.terminalInstanceId !== terminalInstanceId ||
+      snapshot.payloadDigest !== terminal.lastValidTelemetryDigest ||
+      !snapshot.connected ||
+      !snapshot.isDemo ||
+      snapshot.accountMode !== 'HEDGING'
+    ) {
+      throw new ConflictException('M7 activation gate: trusted telemetry binding is invalid');
+    }
+
+    const policy = await this.prisma.riskPolicy.findUnique({
+      where: { deploymentId },
+      select: { id: true, status: true, version: true },
+    });
+    if (!policy || policy.status !== 'ACTIVE') {
+      throw new ConflictException('M7 activation gate: an active risk policy is missing');
+    }
+    if (
+      terminal.lastPassedRiskEvaluationAt == null ||
+      terminal.lastPassedRiskEvaluationId == null ||
+      terminal.lastPassedRiskSnapshotDigest !== terminal.lastValidTelemetryDigest ||
+      terminal.lastPassedRiskPolicyVersion !== policy.version ||
+      Date.now() - terminal.lastPassedRiskEvaluationAt.getTime() > 15_000 ||
+      Date.now() - terminal.lastPassedRiskEvaluationAt.getTime() < -5_000
+    ) {
+      throw new ConflictException('M7 activation gate: current trusted risk evidence is missing');
+    }
+    const evaluation = await this.prisma.riskEvaluation.findUnique({
+      where: { id: terminal.lastPassedRiskEvaluationId },
+      select: {
+        deploymentId: true,
+        policyId: true,
+        policyVersion: true,
+        snapshotPayloadDigest: true,
+        inputTrusted: true,
+        passed: true,
+        isStale: true,
+      },
+    });
+    if (
+      !evaluation ||
+      evaluation.deploymentId !== deploymentId ||
+      evaluation.policyId !== policy.id ||
+      evaluation.policyVersion !== policy.version ||
+      evaluation.snapshotPayloadDigest !== terminal.lastValidTelemetryDigest ||
+      !evaluation.inputTrusted ||
+      !evaluation.passed ||
+      evaluation.isStale
+    ) {
+      throw new ConflictException('M7 activation gate: trusted risk evidence is invalid');
+    }
+    const blockingIncidents = await this.prisma.riskIncident.count({
+      where: {
+        deploymentId,
+        severity: { in: ['HIGH', 'CRITICAL'] },
+        status: { in: ['OPEN', 'ACKNOWLEDGED', 'ESCALATED'] },
+      },
+    });
+    if (blockingIncidents > 0) {
+      throw new ConflictException('M7 activation gate: blocking risk incidents remain active');
+    }
+
+    const deployment = await this.prisma.deployment.findUnique({
+      where: { id: deploymentId },
+      select: { safetyEpoch: true, accountId: true },
+    });
+    if (
+      !deployment ||
+      terminal.lastSafetyEvidenceAt == null ||
+      terminal.lastSafetyEvidenceId == null ||
+      terminal.lastSafetyEvidenceSequence == null ||
+      terminal.lastSafetyTelemetryDigest !== terminal.lastValidTelemetryDigest ||
+      terminal.lastSafetyManifestDigest !== terminal.runtimeManifestDigest ||
+      terminal.lastSafetyEpoch !== deployment.safetyEpoch ||
+      terminal.lastSafetyEvidenceStatus !== 'HEALTHY' ||
+      Date.now() - terminal.lastSafetyEvidenceAt.getTime() > 15_000 ||
+      Date.now() - terminal.lastSafetyEvidenceAt.getTime() < -5_000
+    ) {
+      throw new ConflictException(
+        'M7 activation gate: current independent safety evidence is missing',
+      );
+    }
+    const safetyEvidence = await this.prisma.safetyGuardEvidence.findUnique({
+      where: { id: terminal.lastSafetyEvidenceId },
+      select: {
+        hostId: true,
+        terminalInstanceId: true,
+        deploymentId: true,
+        runtimeManifestDigest: true,
+        safetyEpoch: true,
+        telemetrySequence: true,
+        telemetryDigest: true,
+        evidenceSequence: true,
+        guardStatus: true,
+        runtimeState: true,
+        automatedTradingDisabled: true,
+        reasonCode: true,
+        validUntil: true,
+      },
+    });
+    if (
+      !safetyEvidence ||
+      safetyEvidence.hostId !== terminal.hostId ||
+      safetyEvidence.terminalInstanceId !== terminalInstanceId ||
+      safetyEvidence.deploymentId !== deploymentId ||
+      safetyEvidence.runtimeManifestDigest !== terminal.runtimeManifestDigest ||
+      safetyEvidence.safetyEpoch !== deployment.safetyEpoch ||
+      safetyEvidence.telemetrySequence !== terminal.lastValidTelemetrySequence ||
+      safetyEvidence.telemetryDigest !== terminal.lastValidTelemetryDigest ||
+      safetyEvidence.evidenceSequence !== terminal.lastSafetyEvidenceSequence ||
+      safetyEvidence.guardStatus !== 'HEALTHY' ||
+      safetyEvidence.runtimeState !== 'STOPPED' ||
+      !safetyEvidence.automatedTradingDisabled ||
+      safetyEvidence.reasonCode !== 'LEASE_CURRENT_SAFE_STOPPED' ||
+      safetyEvidence.validUntil.getTime() <= Date.now()
+    ) {
+      throw new ConflictException('M7 activation gate: independent safety evidence is invalid');
+    }
+
+    const account = await this.prisma.tradingAccount.findUnique({
+      where: { id: deployment.accountId },
+      select: {
+        status: true,
+        verificationStatus: true,
+        verifiedTradeMode: true,
+        verifiedAccountMode: true,
+        assignedTerminalAttestationDigest: true,
+        independentAttestationDigest: true,
+        verifiedAt: true,
+      },
+    });
+    if (
+      !account ||
+      account.status !== 'ACTIVE' ||
+      account.verificationStatus !== 'VERIFIED_DEMO' ||
+      account.verifiedTradeMode !== 'DEMO' ||
+      account.verifiedAccountMode !== 'HEDGING' ||
+      account.assignedTerminalAttestationDigest === null ||
+      account.independentAttestationDigest === null ||
+      account.verifiedAt === null
+    ) {
+      throw new ConflictException(
+        'M7 activation gate: independently verified Deriv demo evidence is missing',
+      );
+    }
+    const demoVerification = await this.prisma.demoVerificationChallenge.findFirst({
+      where: {
+        accountId: deployment.accountId,
+        deploymentId,
+        terminalInstanceId,
+        status: 'VERIFIED',
+        completedAt: { gte: new Date(Date.now() - 30_000) },
+      },
+      include: { attestations: true },
+      orderBy: { completedAt: 'desc' },
+    });
+    const assignedAttestation = demoVerification?.attestations.find(
+      (attestation) => attestation.sourceType === 'ASSIGNED_TERMINAL',
+    );
+    const independentAttestation = demoVerification?.attestations.find(
+      (attestation) => attestation.sourceType === 'INDEPENDENT_VERIFIER',
+    );
+    if (
+      !demoVerification ||
+      demoVerification.attestations.length !== 2 ||
+      !assignedAttestation ||
+      !independentAttestation ||
+      assignedAttestation.sourceId !== terminalInstanceId ||
+      assignedAttestation.sourceHostId !== terminal.hostId ||
+      independentAttestation.sourceId !== process.env['INDEPENDENT_DEMO_VERIFIER_ID'] ||
+      independentAttestation.sourceHostId !== process.env['INDEPENDENT_DEMO_VERIFIER_HOST_ID'] ||
+      independentAttestation.sourceHostId === assignedAttestation.sourceHostId ||
+      assignedAttestation.payloadDigest !== account.assignedTerminalAttestationDigest ||
+      independentAttestation.payloadDigest !== account.independentAttestationDigest ||
+      assignedAttestation.environmentType !== 'DEMO' ||
+      independentAttestation.environmentType !== 'DEMO' ||
+      assignedAttestation.tradeMode !== 'DEMO' ||
+      independentAttestation.tradeMode !== 'DEMO' ||
+      assignedAttestation.accountMode !== 'HEDGING' ||
+      independentAttestation.accountMode !== 'HEDGING' ||
+      !assignedAttestation.connected ||
+      !independentAttestation.connected ||
+      assignedAttestation.accountLoginDigest !== independentAttestation.accountLoginDigest ||
+      assignedAttestation.serverName !== independentAttestation.serverName ||
+      assignedAttestation.brokerName !== independentAttestation.brokerName ||
+      assignedAttestation.currency !== independentAttestation.currency ||
+      assignedAttestation.telemetrySequence !== demoVerification.telemetrySequence ||
+      independentAttestation.telemetrySequence !== demoVerification.telemetrySequence ||
+      assignedAttestation.telemetryDigest !== demoVerification.telemetryDigest ||
+      independentAttestation.telemetryDigest !== demoVerification.telemetryDigest ||
+      assignedAttestation.validUntil.getTime() <= Date.now() ||
+      independentAttestation.validUntil.getTime() <= Date.now()
+    ) {
+      throw new ConflictException(
+        'M7 activation gate: independent Deriv demo evidence is invalid or stale',
+      );
+    }
+
+    throw new ConflictException('M7 activation gate: release evidence is not yet approved');
+  }
+
+  public async getAccountSnapshots(userId: string, deploymentId: string, limit = 20) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.accountSnapshot.findMany({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  public async getLatestAccountSnapshot(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.accountSnapshot.findFirst({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+    });
+  }
+
+  public async getPositions(userId: string, deploymentId: string, limit = 50) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.positionSnapshot.findMany({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  public async getLatestPositions(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    const latest = await this.prisma.accountSnapshot.findFirst({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      select: { sequence: true },
+    });
+    if (!latest) return [];
+    return this.prisma.positionSnapshot.findMany({
+      where: { deploymentId, sequence: latest.sequence },
+    });
+  }
+
+  public async getOrderSnapshots(userId: string, deploymentId: string, limit = 50) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.orderSnapshot.findMany({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  public async getLatestOrders(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    const latest = await this.prisma.accountSnapshot.findFirst({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      select: { sequence: true },
+    });
+    if (!latest) return [];
+    return this.prisma.orderSnapshot.findMany({
+      where: { deploymentId, sequence: latest.sequence },
+    });
+  }
+
+  public async getDealSnapshots(userId: string, deploymentId: string, limit = 50) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.dealSnapshot.findMany({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  public async getLatestDeals(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    const latest = await this.prisma.accountSnapshot.findFirst({
+      where: { deploymentId },
+      orderBy: { capturedAt: 'desc' },
+      select: { sequence: true },
+    });
+    if (!latest) return [];
+    return this.prisma.dealSnapshot.findMany({
+      where: { deploymentId, sequence: latest.sequence },
+    });
+  }
+
+  public async getOrders(userId: string, deploymentId: string) {
+    return this.getOrderSnapshots(userId, deploymentId);
+  }
+
+  public async getTradeHistory(userId: string, deploymentId: string) {
+    return this.getDealSnapshots(userId, deploymentId);
+  }
+
+  public async getRiskIncidents(userId: string, deploymentId: string, limit = 50) {
+    await this.findById(userId, deploymentId);
+    return this.prisma.riskIncident.findMany({
+      where: { deploymentId },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      include: { actions: true },
+    });
+  }
+
+  public async getRiskIncident(userId: string, deploymentId: string, incidentId: string) {
+    await this.findById(userId, deploymentId);
+    const incident = await this.prisma.riskIncident.findUnique({
+      where: { id: incidentId },
+      include: { actions: true },
+    });
+    if (!incident || incident.deploymentId !== deploymentId) {
+      throw new NotFoundException('Risk incident not found');
+    }
+    return incident;
+  }
+
+  public async getRiskPolicy(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    const policy = await this.prisma.riskPolicy.findUnique({
+      where: { deploymentId },
+      include: { evaluations: { orderBy: { evaluatedAt: 'desc' }, take: 1 } },
+    });
+    if (!policy) {
+      throw new NotFoundException('Risk policy not found for deployment');
+    }
+    return policy;
+  }
+
+  public async createRiskPolicy(
+    userId: string,
+    deploymentId: string,
+    input: CreateRiskPolicyInput,
+  ) {
+    await this.findById(userId, deploymentId);
+    const existing = await this.prisma.riskPolicy.findUnique({ where: { deploymentId } });
+    if (existing) {
+      throw new ConflictException('Risk policy already exists for this deployment');
+    }
+    const policy = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.riskPolicy.create({
+        data: {
+          deploymentId,
+          currency: input.currency ?? null,
+          maxDailyLoss: input.maxDailyLoss ?? null,
+          maxAccountDrawdown: input.maxAccountDrawdown ?? null,
+          maxTotalOpenVolume: input.maxTotalOpenVolume ?? null,
+          maxPositionCount: input.maxPositionCount ?? null,
+          maxPendingOrderCount: input.maxPendingOrderCount ?? null,
+          maxPendingOrderVolume: input.maxPendingOrderVolume ?? null,
+          equityFloor: input.equityFloor ?? null,
+          marginLevelFloor: input.marginLevelFloor ?? null,
+          allowedSymbols: input.allowedSymbols ?? [],
+          terminalOfflineThreshold: input.terminalOfflineThreshold ?? 15,
+          evaluationIntervalSec: input.evaluationIntervalSec ?? 5,
+        },
+      });
+      await tx.deployment.update({
+        where: { id: deploymentId },
+        data: { riskPolicyId: created.id },
+      });
+      return created;
+    });
+    await this.auditSink.append({
+      action: 'RISK_POLICY_CREATED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'RISK_POLICY',
+      targetId: policy.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      metadataSafe: { deploymentId },
+    });
+    return policy;
+  }
+
+  public async updateRiskPolicy(
+    userId: string,
+    deploymentId: string,
+    input: UpdateRiskPolicyInput,
+  ) {
+    const deployment = await this.findById(userId, deploymentId);
+    const existing = await this.prisma.riskPolicy.findUnique({ where: { deploymentId } });
+    if (!existing) {
+      throw new NotFoundException('Risk policy not found for deployment');
+    }
+    if (input.status === 'PAUSED' && deployment.status === 'RUNNING') {
+      throw new ConflictException('An active risk policy cannot be paused while an EA is running');
+    }
+    const policy = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.riskPolicy.update({
+        where: { deploymentId },
+        data: {
+          ...(input.maxDailyLoss !== undefined ? { maxDailyLoss: input.maxDailyLoss } : {}),
+          ...(input.currency !== undefined ? { currency: input.currency } : {}),
+          ...(input.maxAccountDrawdown !== undefined
+            ? { maxAccountDrawdown: input.maxAccountDrawdown }
+            : {}),
+          ...(input.maxTotalOpenVolume !== undefined
+            ? { maxTotalOpenVolume: input.maxTotalOpenVolume }
+            : {}),
+          ...(input.maxPositionCount !== undefined
+            ? { maxPositionCount: input.maxPositionCount }
+            : {}),
+          ...(input.maxPendingOrderCount !== undefined
+            ? { maxPendingOrderCount: input.maxPendingOrderCount }
+            : {}),
+          ...(input.maxPendingOrderVolume !== undefined
+            ? { maxPendingOrderVolume: input.maxPendingOrderVolume }
+            : {}),
+          ...(input.equityFloor !== undefined ? { equityFloor: input.equityFloor } : {}),
+          ...(input.marginLevelFloor !== undefined
+            ? { marginLevelFloor: input.marginLevelFloor }
+            : {}),
+          ...(input.allowedSymbols !== undefined ? { allowedSymbols: input.allowedSymbols } : {}),
+          ...(input.terminalOfflineThreshold !== undefined
+            ? { terminalOfflineThreshold: input.terminalOfflineThreshold }
+            : {}),
+          ...(input.evaluationIntervalSec !== undefined
+            ? { evaluationIntervalSec: input.evaluationIntervalSec }
+            : {}),
+          ...(input.status !== undefined ? { status: input.status as RiskPolicyStatus } : {}),
+          version: { increment: 1 },
+        },
+      });
+      await tx.terminalInstance.updateMany({
+        where: { deploymentId },
+        data: {
+          lastPassedRiskEvaluationAt: null,
+          lastPassedRiskEvaluationId: null,
+          lastPassedRiskSnapshotDigest: null,
+          lastPassedRiskPolicyVersion: null,
+        },
+      });
+      return updated;
+    });
+    await this.auditSink.append({
+      action: 'RISK_POLICY_UPDATED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'RISK_POLICY',
+      targetId: policy.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      metadataSafe: { deploymentId },
+    });
+    return policy;
+  }
+
+  public async getLogs(userId: string, deploymentId: string) {
+    const dep = await this.findById(userId, deploymentId);
+    const snapshot = dep.latestSnapshot;
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+      return [];
+    }
+    const logs = (snapshot as Record<string, unknown>)['logs'];
+    return Array.isArray(logs) ? logs : [];
+  }
+
+  public async getDeploymentState(userId: string, deploymentId: string) {
+    const dep = await this.findById(userId, deploymentId);
+    return {
+      status: dep.status,
+      terminalStatus: dep.terminalStatus,
+      eaStatus: dep.eaStatus,
+      lastError: dep.lastError,
+      latestSnapshot: dep.latestSnapshot,
+    };
+  }
+
+  public async restartTerminal(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return { status: 'restarting' };
+  }
+
+  public async disableAutomatedTrading(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return { status: 'disabled' };
+  }
+
+  public async closePosition(userId: string, deploymentId: string, positionId: string) {
+    await this.findById(userId, deploymentId);
+    void positionId;
+    return { status: 'closed' };
+  }
+
+  public async closeAllPositions(userId: string, deploymentId: string) {
+    await this.findById(userId, deploymentId);
+    return { status: 'closed' };
+  }
+}

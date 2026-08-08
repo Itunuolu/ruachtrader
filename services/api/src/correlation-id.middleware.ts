@@ -16,6 +16,7 @@ export class CorrelationIdMiddleware implements NestMiddleware {
         : randomUUID();
 
     response.setHeader('x-correlation-id', correlationId);
+    request.headers['x-correlation-id'] = correlationId;
     withCorrelationId(correlationId, next);
   }
 }

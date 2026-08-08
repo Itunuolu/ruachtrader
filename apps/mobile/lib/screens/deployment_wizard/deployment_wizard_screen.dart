@@ -1,0 +1,713 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../design_system.dart';
+import '../../providers/wizard_provider.dart';
+import '../../providers/accounts_provider.dart';
+import '../../providers/artifacts_provider.dart';
+import '../../providers/deployments_provider.dart';
+import '../../providers/notifications_provider.dart';
+
+class DeploymentWizardScreen extends StatefulWidget {
+  final String? artifactId;
+  const DeploymentWizardScreen({super.key, this.artifactId});
+
+  @override
+  State<DeploymentWizardScreen> createState() => _DeploymentWizardScreenState();
+}
+
+class _DeploymentWizardScreenState extends State<DeploymentWizardScreen> {
+  final _pageCtrl = PageController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<AccountsProvider>().loadAccounts();
+      context.read<ArtifactsProvider>().loadArtifacts();
+      context.read<NotificationsProvider>().loadRiskPolicies();
+      if (widget.artifactId != null) {
+        context.read<WizardProvider>().setArtifact(widget.artifactId!);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  static const _steps = [
+    'Account',
+    'EA',
+    '.set File',
+    'Symbol',
+    'Timeframe',
+    'Risk Policy',
+    'Review',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final wizard = context.watch<WizardProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('New Deployment'),
+        leading: IconButton(
+          icon: const Icon(Icons.close),
+          onPressed: () {
+            wizard.reset();
+            Navigator.pop(context);
+          },
+        ),
+      ),
+      body: Column(
+        children: [
+          _stepIndicator(wizard.currentStep, isDark),
+          Expanded(
+            child: PageView(
+              controller: _pageCtrl,
+              physics: const NeverScrollableScrollPhysics(),
+              onPageChanged: (i) => wizard.goToStep(i),
+              children: [
+                _SelectAccountStep(wizard: wizard),
+                _SelectEaStep(wizard: wizard),
+                _SelectSetFileStep(wizard: wizard),
+                _SelectSymbolStep(wizard: wizard),
+                _SelectTimeframeStep(wizard: wizard),
+                _RiskPolicyStep(wizard: wizard),
+                _ReviewStep(wizard: wizard),
+              ],
+            ),
+          ),
+          _bottomNav(wizard, isDark),
+        ],
+      ),
+    );
+  }
+
+  Widget _stepIndicator(int current, bool isDark) => Container(
+    padding: const EdgeInsets.symmetric(
+      horizontal: RuachSpacing.lg,
+      vertical: RuachSpacing.md,
+    ),
+    child: Row(
+      children: List.generate(_steps.length, (i) {
+        final isActive = i == current;
+        final isDone = i < current;
+        return Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: isDone
+                      ? RuachColors.success
+                      : (isActive
+                            ? (isDark
+                                  ? RuachColors.warmGold
+                                  : RuachColors.midnightBlue)
+                            : Colors.transparent),
+                  border: Border.all(
+                    color: isDone
+                        ? RuachColors.success
+                        : (isActive
+                              ? (isDark
+                                    ? RuachColors.warmGold
+                                    : RuachColors.midnightBlue)
+                              : (isDark
+                                    ? RuachColors.borderDark
+                                    : RuachColors.borderLight)),
+                  ),
+                ),
+                child: isDone
+                    ? const Icon(Icons.check, size: 14, color: Colors.white)
+                    : Text(
+                        '${i + 1}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: isActive
+                              ? Colors.white
+                              : (isDark
+                                    ? RuachColors.textSecondaryDark
+                                    : RuachColors.textSecondaryLight),
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                _steps[i],
+                style: TextStyle(
+                  fontSize: 9,
+                  color: isActive
+                      ? (isDark
+                            ? RuachColors.warmGold
+                            : RuachColors.midnightBlue)
+                      : (isDark
+                            ? RuachColors.textSecondaryDark
+                            : RuachColors.textSecondaryLight),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    ),
+  );
+
+  Widget _bottomNav(WizardProvider wizard, bool isDark) => Container(
+    padding: const EdgeInsets.all(RuachSpacing.lg),
+    child: Row(
+      children: [
+        if (wizard.currentStep > 0)
+          Expanded(
+            child: RuachSecondaryButton(
+              label: 'Back',
+              onPressed: () {
+                wizard.previousStep();
+                _pageCtrl.previousPage(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+          )
+        else
+          const Spacer(),
+        const SizedBox(width: RuachSpacing.md),
+        if (wizard.currentStep < 6)
+          Expanded(
+            child: RuachPrimaryButton(
+              label: 'Next',
+              onPressed: () {
+                wizard.nextStep();
+                _pageCtrl.nextPage(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+          )
+        else
+          Expanded(
+            child: RuachPrimaryButton(
+              label: 'Create Deployment',
+              onPressed: () => _createDeployment(wizard),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Future<void> _createDeployment(WizardProvider wizard) async {
+    if (!wizard.isComplete) return;
+    final deps = context.read<DeploymentsProvider>();
+    final dep = await deps.createDeployment(
+      accountId: wizard.selectedAccountId!,
+      artifactId: wizard.selectedArtifactId!,
+      versionId: wizard.selectedVersionId,
+      setFileName: wizard.selectedSetFile,
+      symbol: wizard.selectedSymbol,
+      timeframe: wizard.selectedTimeframe,
+      riskPolicyId: wizard.selectedRiskPolicyId,
+      maxDrawdown: wizard.maxDrawdown,
+      maxDailyLoss: wizard.maxDailyLoss,
+    );
+    if (dep != null && mounted) {
+      wizard.reset();
+      Navigator.pushReplacementNamed(context, '/deployment-progress/${dep.id}');
+    }
+  }
+}
+
+class _SelectAccountStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _SelectAccountStep({required this.wizard});
+
+  @override
+  Widget build(BuildContext context) {
+    final accts = context.watch<AccountsProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (accts.loading) return const RuachLoadingState();
+    return RadioGroup<String>(
+      groupValue: wizard.selectedAccountId,
+      onChanged: (value) {
+        if (value != null) {
+          wizard.setAccount(value);
+        }
+      },
+      child: ListView(
+        padding: const EdgeInsets.all(RuachSpacing.lg),
+        children: [
+          Text('Select Account', style: RuachTypography.headlineMedium(isDark)),
+          const SizedBox(height: RuachSpacing.sm),
+          Text(
+            'Choose the MT5 demo account for this deployment.',
+            style: RuachTypography.bodyMedium(isDark),
+          ),
+          const SizedBox(height: RuachSpacing.lg),
+          ...accts.accounts.map(
+            (a) => RuachCard(
+              onTap: () => wizard.setAccount(a.id),
+              child: Row(
+                children: [
+                  Radio<String>(value: a.id),
+                  const SizedBox(width: RuachSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          a.label,
+                          style: RuachTypography.titleMedium(isDark),
+                        ),
+                        Text(
+                          '#${a.mt5AccountNumber} · ${a.broker}',
+                          style: RuachTypography.bodySmall(isDark),
+                        ),
+                      ],
+                    ),
+                  ),
+                  RuachDemoAccountBadge(),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SelectEaStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _SelectEaStep({required this.wizard});
+
+  @override
+  Widget build(BuildContext context) {
+    final arts = context.watch<ArtifactsProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (arts.loading) return const RuachLoadingState();
+    return RadioGroup<String>(
+      groupValue: wizard.selectedArtifactId,
+      onChanged: (value) {
+        if (value != null) {
+          wizard.setArtifact(value);
+        }
+      },
+      child: ListView(
+        padding: const EdgeInsets.all(RuachSpacing.lg),
+        children: [
+          Text('Select EA', style: RuachTypography.headlineMedium(isDark)),
+          const SizedBox(height: RuachSpacing.sm),
+          Text(
+            'Choose the Expert Advisor to deploy.',
+            style: RuachTypography.bodyMedium(isDark),
+          ),
+          const SizedBox(height: RuachSpacing.lg),
+          ...arts.artifacts
+              .where((a) => a.scanStatus == 'clean')
+              .map(
+                (a) => RuachCard(
+                  onTap: () => wizard.setArtifact(a.id),
+                  child: Row(
+                    children: [
+                      Radio<String>(value: a.id),
+                      const SizedBox(width: RuachSpacing.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              a.name,
+                              style: RuachTypography.titleMedium(isDark),
+                            ),
+                            Text(
+                              '${a.versions.length} version(s)',
+                              style: RuachTypography.bodySmall(isDark),
+                            ),
+                          ],
+                        ),
+                      ),
+                      RuachStatusBadge(
+                        label: 'Clean',
+                        status: RuachStatus.success,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          if (arts.artifacts.where((a) => a.scanStatus == 'clean').isEmpty)
+            RuachEmptyState(
+              message: 'No clean EAs available.\nUpload and scan one first.',
+              actionLabel: 'Upload EA',
+              onAction: () => Navigator.pushNamed(context, '/ea-upload'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SelectSetFileStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _SelectSetFileStep({required this.wizard});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return RadioGroup<String?>(
+      groupValue: wizard.selectedSetFile,
+      onChanged: wizard.setSetFile,
+      child: Padding(
+        padding: const EdgeInsets.all(RuachSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Optional: .set File',
+              style: RuachTypography.headlineMedium(isDark),
+            ),
+            const SizedBox(height: RuachSpacing.sm),
+            Text(
+              'Attach a .set configuration file with pre-configured parameters.',
+              style: RuachTypography.bodyMedium(isDark),
+            ),
+            const SizedBox(height: RuachSpacing.lg),
+            RuachCard(
+              onTap: () => wizard.setSetFile('default_settings.set'),
+              child: Row(
+                children: [
+                  Radio<String?>(value: 'default_settings.set'),
+                  const SizedBox(width: RuachSpacing.sm),
+                  Icon(
+                    Icons.settings_outlined,
+                    color: isDark
+                        ? RuachColors.textSecondaryDark
+                        : RuachColors.textSecondaryLight,
+                  ),
+                  const SizedBox(width: RuachSpacing.sm),
+                  Text(
+                    'default_settings.set',
+                    style: RuachTypography.bodyLarge(isDark),
+                  ),
+                ],
+              ),
+            ),
+            RuachCard(
+              onTap: () => wizard.setSetFile(null),
+              child: Row(
+                children: [
+                  Radio<String?>(value: null),
+                  const SizedBox(width: RuachSpacing.sm),
+                  Text(
+                    'Use default EA parameters',
+                    style: RuachTypography.bodyLarge(isDark),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectSymbolStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _SelectSymbolStep({required this.wizard});
+
+  static const _symbols = [
+    'EURUSD',
+    'GBPUSD',
+    'USDJPY',
+    'AUDUSD',
+    'USDCAD',
+    'NZDUSD',
+    'EURGBP',
+    'EURJPY',
+    'GBPJPY',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return RadioGroup<String>(
+      groupValue: wizard.selectedSymbol,
+      onChanged: (value) {
+        if (value != null) {
+          wizard.setSymbol(value);
+        }
+      },
+      child: ListView(
+        padding: const EdgeInsets.all(RuachSpacing.lg),
+        children: [
+          Text('Select Symbol', style: RuachTypography.headlineMedium(isDark)),
+          const SizedBox(height: RuachSpacing.sm),
+          Text(
+            'Choose the trading symbol for this EA.',
+            style: RuachTypography.bodyMedium(isDark),
+          ),
+          const SizedBox(height: RuachSpacing.lg),
+          ..._symbols.map(
+            (s) => RuachCard(
+              onTap: () => wizard.setSymbol(s),
+              child: Row(
+                children: [
+                  Radio<String>(value: s),
+                  const SizedBox(width: RuachSpacing.sm),
+                  Text(s, style: RuachTypography.bodyLarge(isDark)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SelectTimeframeStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _SelectTimeframeStep({required this.wizard});
+
+  static const _tfs = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN1'];
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return ListView(
+      padding: const EdgeInsets.all(RuachSpacing.lg),
+      children: [
+        Text('Select Timeframe', style: RuachTypography.headlineMedium(isDark)),
+        const SizedBox(height: RuachSpacing.sm),
+        Text(
+          'Choose the chart timeframe.',
+          style: RuachTypography.bodyMedium(isDark),
+        ),
+        const SizedBox(height: RuachSpacing.lg),
+        Wrap(
+          spacing: RuachSpacing.sm,
+          runSpacing: RuachSpacing.sm,
+          children: _tfs.map((tf) {
+            final selected = wizard.selectedTimeframe == tf;
+            return Semantics(
+              button: true,
+              child: GestureDetector(
+                onTap: () => wizard.setTimeframe(tf),
+                child: Container(
+                  width: 80,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: RuachSpacing.md,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? (isDark
+                              ? RuachColors.warmGold
+                              : RuachColors.midnightBlue)
+                        : (isDark
+                              ? RuachColors.cardDark
+                              : RuachColors.cardLight),
+                    borderRadius: BorderRadius.circular(RuachRadii.md),
+                    border: Border.all(
+                      color: selected
+                          ? (isDark
+                                ? RuachColors.warmGold
+                                : RuachColors.midnightBlue)
+                          : (isDark
+                                ? RuachColors.borderDark
+                                : RuachColors.borderLight),
+                    ),
+                  ),
+                  child: Text(
+                    tf,
+                    textAlign: TextAlign.center,
+                    style: RuachTypography.labelLarge(
+                      isDark,
+                    ).copyWith(color: selected ? Colors.white : null),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}
+
+class _RiskPolicyStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _RiskPolicyStep({required this.wizard});
+
+  @override
+  Widget build(BuildContext context) {
+    final notif = context.watch<NotificationsProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (notif.riskPolicies.isEmpty && !notif.loading) notif.loadRiskPolicies();
+
+    return RadioGroup<String?>(
+      groupValue: wizard.selectedRiskPolicyId,
+      onChanged: (value) {
+        final policy = notif.riskPolicies
+            .where((candidate) => candidate.id == value)
+            .firstOrNull;
+        if (policy == null) {
+          return;
+        }
+        wizard.setRiskPolicy(
+          value,
+          maxDrawdown: policy.maxDrawdown != null
+              ? double.tryParse(policy.maxDrawdown!)
+              : null,
+          maxDailyLoss: policy.maxDailyLoss != null
+              ? double.tryParse(policy.maxDailyLoss!)
+              : null,
+        );
+      },
+      child: ListView(
+        padding: const EdgeInsets.all(RuachSpacing.lg),
+        children: [
+          Text('Risk Policy', style: RuachTypography.headlineMedium(isDark)),
+          const SizedBox(height: RuachSpacing.sm),
+          Text(
+            'Supervisory risk controls will monitor the deployment and can automatically intervene if thresholds are breached.',
+            style: RuachTypography.bodyMedium(isDark),
+          ),
+          const SizedBox(height: RuachSpacing.lg),
+          RuachWarningBanner(
+            severity: RuachBannerSeverity.info,
+            message:
+                'Risk monitoring runs continuously. Threshold breaches may stop or quarantine the deployment automatically.',
+          ),
+          const SizedBox(height: RuachSpacing.md),
+          if (notif.loading)
+            const RuachLoadingState()
+          else
+            ...notif.riskPolicies.map(
+              (p) => RuachCard(
+                onTap: () => wizard.setRiskPolicy(
+                  p.id,
+                  maxDrawdown: p.maxDrawdown != null
+                      ? double.tryParse(p.maxDrawdown!)
+                      : null,
+                  maxDailyLoss: p.maxDailyLoss != null
+                      ? double.tryParse(p.maxDailyLoss!)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    Radio<String?>(value: p.id),
+                    const SizedBox(width: RuachSpacing.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p.name ?? p.id,
+                            style: RuachTypography.titleMedium(isDark),
+                          ),
+                          Text(
+                            'Max DD: ${p.maxDrawdown ?? "—"}% · Max Daily Loss: ${p.maxDailyLoss ?? "—"}%',
+                            style: RuachTypography.bodySmall(isDark),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewStep extends StatelessWidget {
+  final WizardProvider wizard;
+  const _ReviewStep({required this.wizard});
+
+  @override
+  Widget build(BuildContext context) {
+    final accts = context.watch<AccountsProvider>();
+    final arts = context.watch<ArtifactsProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final account = accts.accounts
+        .where((a) => a.id == wizard.selectedAccountId)
+        .firstOrNull;
+    final artifact = arts.artifacts
+        .where((a) => a.id == wizard.selectedArtifactId)
+        .firstOrNull;
+
+    return ListView(
+      padding: const EdgeInsets.all(RuachSpacing.lg),
+      children: [
+        Text(
+          'Review Deployment',
+          style: RuachTypography.headlineMedium(isDark),
+        ),
+        const SizedBox(height: RuachSpacing.sm),
+        Text(
+          'Please review the deployment configuration before creating.',
+          style: RuachTypography.bodyMedium(isDark),
+        ),
+        const SizedBox(height: RuachSpacing.lg),
+        RuachCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Account', style: RuachTypography.labelMedium(isDark)),
+              Text(
+                account?.label ?? '',
+                style: RuachTypography.bodyLarge(isDark),
+              ),
+              const Divider(height: RuachSpacing.xl),
+              Text(
+                'Expert Advisor',
+                style: RuachTypography.labelMedium(isDark),
+              ),
+              Text(
+                artifact?.name ?? '',
+                style: RuachTypography.bodyLarge(isDark),
+              ),
+              const Divider(height: RuachSpacing.xl),
+              _row('Symbol', wizard.selectedSymbol, isDark),
+              _row('Timeframe', wizard.selectedTimeframe, isDark),
+              if (wizard.selectedRiskPolicyId != null)
+                _row(
+                  'Risk Policy',
+                  context
+                          .read<NotificationsProvider>()
+                          .riskPolicies
+                          .where((p) => p.id == wizard.selectedRiskPolicyId)
+                          .firstOrNull
+                          ?.name ??
+                      '',
+                  isDark,
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _row(String label, String value, bool isDark) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xxs),
+    child: Row(
+      children: [
+        Text(label, style: RuachTypography.bodySmall(isDark)),
+        const Spacer(),
+        Text(value, style: RuachTypography.bodyMedium(isDark)),
+      ],
+    ),
+  );
+}

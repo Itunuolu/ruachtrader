@@ -1,0 +1,23 @@
+# RuachTrader staging terraform.tfvars
+#
+# Copy to terraform.tfvars and fill in values.
+# Never commit terraform.tfvars to source control.
+
+aws_region = "us-east-1"
+
+# ACM certificate for ALB HTTPS listener
+acm_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/abc123..."
+
+# ECR repository URLs
+ecr_repository_api    = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ruachtrader-staging-api"
+ecr_repository_worker = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ruachtrader-staging-worker"
+
+# Docker image tag
+image_tag = "latest"
+
+# Approved deployment IDs (set after manual approval)
+# Only VMs for these deployment IDs will be provisioned
+approved_deployment_ids = []
+
+# Admin CIDRs allowed to access bastion and ALB
+allowed_admin_cidrs = ["203.0.113.0/24"]

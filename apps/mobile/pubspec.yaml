@@ -1,7 +1,7 @@
 name: ruachtrader_mobile
-description: RuachTrader Android application foundation.
+description: RuachTrader Android application.
 publish_to: "none"
-version: 1.0.0+1
+version: 1.0.0+5007
 
 environment:
   sdk: ^3.12.2
@@ -9,7 +9,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-
+  provider: ^6.1.2
+  http: ^1.2.2
+  intl: ^0.20.2
+  flutter_secure_storage: ^10.3.1
+  decimal: ^3.2.5
+  file_picker: ^8.0.0+1
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -7,6 +7,7 @@ export default [
     ignores: [
       '**/.dart_tool/**',
       '**/.next/**',
+      '**/.tools/**',
       '**/.venv/**',
       '**/build/**',
       '**/coverage/**',
@@ -45,6 +46,25 @@ export default [
     rules: {
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
+    files: ['**/*.module.ts'],
+    rules: {
+      '@typescript-eslint/no-extraneous-class': 'off',
+    },
+  },
+  {
+    files: ['tests/e2e/**/*.ts'],
+    rules: {
+      // Playwright's runtime test.skip guards do not narrow fixture arrays for TypeScript.
+      '@typescript-eslint/no-non-null-assertion': 'off',
+    },
+  },
+  {
+    files: ['**/*.controller.ts', '**/*.service.ts', '**/*.guard.ts'],
+    rules: {
+      '@typescript-eslint/consistent-type-imports': 'off',
     },
   },
 ];

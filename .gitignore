@@ -27,6 +27,7 @@ __pycache__/
 .ruff_cache/
 
 # Flutter / Android
+.tools/
 apps/mobile/.dart_tool/
 apps/mobile/.flutter-plugins
 apps/mobile/.flutter-plugins-dependencies
@@ -44,3 +45,30 @@ Thumbs.db
 
 # Local service data
 .local/
+
+# Local runtime/debug artifacts (never publish request bodies, credentials, or uploads)
+/*.log
+/*.bin
+/*_create.json
+/*_login.json
+/*_reg.json
+/*_upload.json
+/debug*.json
+/init_upload*.json
+/login_body.json
+/register_body.txt
+/register_login_body.json
+/s3test_*.json
+/*.sql
+/env_worker.ps1
+/start-api.ps1
+/start-worker*.ps1
+/start-notification-worker.ps1
+
+# Security assessments are private disclosure artifacts, not public repository content.
+/docs/security-review-*.md
+
+# The approved MVP mobile target is Android only.
+/apps/mobile/android/build/
+/apps/mobile/web/
+/apps/mobile/windows/

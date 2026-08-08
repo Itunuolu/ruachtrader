@@ -7,7 +7,7 @@
 ## 1. Modeling principles and assumptions
 
 - This document specifies concepts, constraints, and transitions; it does not implement a database schema.
-- Shared assumptions A-01 through A-30 in [product-requirements.md](./product-requirements.md) apply.
+- Shared assumptions A-01 through A-31 in [product-requirements.md](./product-requirements.md) apply.
 - Every tenant-owned row carries or resolves unambiguously to `userId`. Authorization never trusts a caller-provided owner value.
 - Financial quantities use fixed-precision Decimal-compatible columns. API serialization uses decimal strings. Over-precision is rejected or handled by an explicit named rounding rule; there is no silent rounding.
 - Lifecycle writes use transactions and optimistic `version` checks. Timestamps alone are not concurrency controls.
@@ -15,6 +15,13 @@
 - Artifact versions, command envelopes/results, deployment events, incidents, and audit events are immutable after finalization. Corrections append superseding records.
 - Soft deletion/status changes preserve referential and audit history. Physical deletion follows approved retention and legal-hold policy.
 - PostgreSQL row-level security may be defense in depth, but application authorization and ownership checks remain mandatory.
+
+`ChartAnalysis` is owned directly by `User` and stores only a server-generated private
+object key, declared/actual metadata, SHA-256, lifecycle status, safe provider/model
+identifiers, and a validated `RT-CHART-ANALYSIS-1` result. Its lifecycle is
+`PENDING -> ANALYZING -> COMPLETED`; provider failure permits
+`ANALYZING -> FAILED -> ANALYZING`, while invalid upload bytes terminate at `REJECTED`.
+Only a compare-and-update from `PENDING` or `FAILED` admits a provider call.
 
 ## 2. Relationship overview
 
@@ -29,6 +36,7 @@ erDiagram
     User ||--o{ TradingAccount : owns
     BrokerServer ||--o{ TradingAccount : verifies_on
     User ||--o{ EAArtifact : owns
+    User ||--o{ ChartAnalysis : owns
     EAArtifact ||--o{ EAVersion : versions
     EAVersion ||--o{ EASettingsArtifact : optionally_uses
     User ||--o{ EADeployment : owns
@@ -212,6 +220,14 @@ Key fields: `id`, `deploymentId`, `terminalInstanceId` nullable, `commandId` nul
 
 Constraints: unique agent stream sequence where present; safe payload only; event insertion is idempotent.
 
+### 4.14a `SafetyReconciliation`
+
+Durable, owner-authorized request to clear an independently latched contained state without resuming trading.
+
+Key fields: `id`, `requestedIncidentId`, `deploymentId`, `terminalInstanceId`, `hostId`, `requestedBy`, `status`, `idempotencyKeyHash`, `runtimeManifestDigest`, `safetyEpoch`, `requestedAt`, `requestExpiresAt`, `telemetrySequence` nullable, `telemetryDigest` nullable, `authorizationIssuedAt` nullable, `authorizationExpiresAt` nullable, `authorizationNonce` nullable, `authorizationPayloadDigest` nullable, `resultEvidenceId` nullable, `completedAt` nullable, `version`.
+
+Constraints: at most one `PENDING` or `ISSUED` request per deployment; idempotency hash and result evidence are unique; issuance binds one current safe telemetry snapshot; completion requires matching signed host evidence before resolving incidents; expired/rejected requests cannot be reused; successful completion leaves the deployment `STOPPED` and advances the safety epoch.
+
 ### 4.15 `TerminalHost`
 
 Platform-operated hardened Windows machine and agent identity.
@@ -319,6 +335,7 @@ These are internal reliability records, not additional product features:
 - **Upload intent fields/table:** opaque upload ID, user/object/version, expected size/hash/type, expiry, finalized time. Never grants cross-object access.
 - **Credential lease record:** instance/account/credential/server-configuration/control-epoch/purpose, issued/expiry/consumed/revoked timestamps and audit correlation; no plaintext. Verification and execution purpose grants are distinct.
 - **Account attestation evidence:** challenge, exact immutable server configuration, source (`ASSIGNED_TERMINAL` or `INDEPENDENT_VERIFIER`), source identity/trust domain, account-mode fields, evidence digest, capture/expiry, match result, and audit correlation; no password.
+- **Implemented M7-C3 records:** `DemoVerificationChallenge` owns the account/deployment/terminal/assigned-host binding, idempotency hash, random nonce, trusted-telemetry sequence/digest, independent verifier process/host claim, credential-disclosure time, expiry, outcome, and optimistic version. `DemoAttestation` stores one immutable row per challenge/source with server/broker, keyed login digest, environment/trade/account modes, currency, capability, connection state, telemetry binding, freshness, payload digest, and signature. A partial unique index permits only one `PENDING` challenge per account. `TradingAccount.verificationStatus` is `PENDING`, `VERIFYING`, `VERIFIED_DEMO`, `REJECTED`, or `STALE`; successful matching stores both evidence digests and verification time. No record stores the challenge credential plaintext.
 - **Broker effect intent:** command/fence/epoch, stable broker target and expected snapshot fingerprint, operation digest, durable-before-dispatch time, dispatch acknowledgment, reconciliation state, and terminal result. It never authorizes an automatic retry of an uncertain effect.
 - **External control-plane epoch:** monotonic authority value held outside database backup/restore scope. Database/host copies are observations only and cannot lower it.
 

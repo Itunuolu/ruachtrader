@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "generate": "prisma generate",
     "migrate:deploy": "prisma migrate deploy",
-    "migration:check": "prisma migrate diff --from-empty --to-schema prisma/schema.prisma --exit-code",
+    "migration:check": "node scripts/validate-migrations.mjs",
     "seed": "prisma db seed",
     "test:setup": "node prisma/setup-test-database.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -18,11 +18,11 @@
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.9.0",
-    "@prisma/client": "7.9.0",
+    "@prisma/client": "7.9.1",
     "pg": "8.22.0"
   },
   "devDependencies": {
     "@types/pg": "8.20.0",
-    "prisma": "7.9.0"
+    "prisma": "7.9.1"
   }
 }

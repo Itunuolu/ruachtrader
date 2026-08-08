@@ -7,6 +7,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && jest --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
+    "test": "npm run build && node --test dist/test/*.spec.js"
+  },
+  "dependencies": {
+    "argon2": "0.41.1"
   }
 }

@@ -1,0 +1,53 @@
+# Each line is a file pattern followed by one or more owners.
+# Order matters: the last matching pattern takes precedence.
+
+* @ruachtrader/core
+
+# API service
+/services/api/ @ruachtrader/core
+
+# Workers
+/services/worker/ @ruachtrader/core
+/services/notification-worker/ @ruachtrader/core
+
+# Web dashboard
+/apps/admin/ @ruachtrader/core
+
+# Mobile application
+/apps/mobile/ @ruachtrader/mobile
+
+# Shared packages
+/packages/auth/ @ruachtrader/core
+/packages/audit/ @ruachtrader/core
+/packages/config/ @ruachtrader/core
+/packages/contracts/ @ruachtrader/core
+/packages/database/ @ruachtrader/core
+/packages/encryption/ @ruachtrader/core
+/packages/malware-scanner/ @ruachtrader/core
+/packages/observability/ @ruachtrader/core
+/packages/risk-monitor/ @ruachtrader/core
+/packages/notifications/ @ruachtrader/core
+
+# Python agents
+/agents/ @ruachtrader/agents
+
+# CI/CD and infrastructure
+/.github/ @ruachtrader/core
+/docker-compose.yml @ruachtrader/core
+/Dockerfile* @ruachtrader/core
+
+# End-to-end tests
+/tests/e2e/ @ruachtrader/core
+
+# Documentation
+/docs/ @ruachtrader/core
+/README.md @ruachtrader/core
+/AGENTS.md @ruachtrader/core
+/SECURITY.md @ruachtrader/core
+
+# Root configuration
+/package.json @ruachtrader/core
+/package-lock.json @ruachtrader/core
+/tsconfig.json @ruachtrader/core
+/.nvmrc @ruachtrader/core
+/pyproject.toml @ruachtrader/core

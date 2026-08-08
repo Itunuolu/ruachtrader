@@ -6,7 +6,7 @@
 
 ## 1. Flow conventions and assumptions
 
-- Shared assumptions A-01 through A-30 are defined in [product-requirements.md](./product-requirements.md).
+- Shared assumptions A-01 through A-31 are defined in [product-requirements.md](./product-requirements.md).
 - Every resource read or mutation authenticates the actor, authorizes the action, and verifies ownership or machine assignment.
 - “Accepted” means the control plane durably accepted a request; it does not mean MT5 or the broker completed it.
 - Every sensitive step produces an immutable audit event whether it succeeds or fails.
@@ -18,7 +18,7 @@
 
 ```mermaid
 flowchart LR
-    A["Register and verify email"] --> B["Bind Android device"]
+    A["Open app and provision private device workspace"] --> B["Land on dashboard"]
     B --> C["Select broker/server and add demo account"]
     C --> D["Verify DEMO trade mode"]
     D --> E["Upload .ex5 and optional .set"]
@@ -32,33 +32,29 @@ flowchart LR
 
 The trader cannot skip device binding, positive demo verification, artifact readiness, risk configuration, or terminal health checks before start.
 
-## 3. Registration and device binding
+## 3. Passwordless device-workspace bootstrap
 
 ### Preconditions
 
 - The Android application is an approved release and can establish TLS to the API.
-- The device is not already bound to another active RuachTrader trader unless the approved replacement flow has released it.
+- The Android installation can access OS secure storage and has not been explicitly disabled.
 
 ### Main flow
 
-1. The trader enters email, password, and required policy acknowledgments.
-2. The API normalizes and validates input, rate-limits the attempt, creates an unverified `User`/`TraderProfile`, and sends a single-use verification challenge.
-3. The trader follows the challenge; the API marks the email verified and audits the outcome.
-4. The app creates a non-exportable signing key using Android hardware-backed storage when available.
-5. The app requests a binding challenge while authenticated with recent login.
-6. The app signs the challenge and submits the public key, safe device metadata, push token, and supported attestation evidence.
-7. The API validates challenge freshness, signature, attestation policy, uniqueness, and ownership, then activates the `Device`.
-8. The API creates a device-bound session and rotating refresh-token family. The app stores the refresh credential in OS secure storage.
-9. The app displays security recovery and device-replacement implications.
+1. The app creates a random 256-bit installation credential and stores it in Android secure storage.
+2. The app submits the installation credential to the rate-limited device-workspace bootstrap endpoint over TLS.
+3. The API stores only a one-way hash, creates or retrieves the isolated trader workspace and active Android device, and audits the bootstrap.
+4. The API creates a device-bound session and rotating refresh-token family.
+5. The app stores the refresh credential in OS secure storage and opens the dashboard. No login, signup, password, or email-verification page is shown.
 
 ### Alternate and failure paths
 
-- Duplicate email returns a non-enumerating response and routes the user to login/recovery.
-- Expired or replayed verification/binding challenges are rejected and audited.
+- A repeated bootstrap with the same installation credential returns the same isolated workspace and a new audited session.
+- Invalid installation credentials are rejected generically and rate-limited.
 - Unsupported integrity or key capability follows the approved A-29 device policy; it never silently weakens binding.
 - A second device requires recent reauthentication, explicit confirmation, revocation of the old device and sessions, and a security alert.
 - If the bound device is lost, the trader uses the separately approved recovery path: non-enumerating email challenge plus password/recovery factor, risk delay and alerts, revocation of all old sessions/device keys, then binding of a new hardware-backed key. Trading-sensitive actions remain blocked until the new device and any cooling-off review are complete.
-- Refresh-token reuse revokes the token family and session and asks the trader to sign in again.
+- Refresh-token reuse revokes the token family and session; the app re-establishes the same device workspace from its secure installation credential.
 
 ## 4. Add and verify the MT5 demo account
 
@@ -70,13 +66,21 @@ The trader cannot skip device binding, positive demo verification, artifact read
 
 ### Main flow
 
-1. The trader selects a broker and exact server from the catalog, then enters MT5 login and password.
+1. The stakeholder-demo app selects curated broker `Deriv` and exact server `Deriv-Demo`; the trader enters the numeric Deriv MT5 login and separate MT5 password shown in Deriv Trader's Hub.
 2. The app warns that only demo accounts are permitted and transmits the credentials once over TLS.
 3. The API applies the shared sensitive-action proof, validates the immutable server configuration, atomically claims a keyed global broker/server/login digest, envelope-encrypts credentials, and discards plaintext.
 4. The API challenges both the assigned/verification terminal path and an independent verifier in a separate trust/failure domain using distinct short-lived purpose-bound credential access.
 5. Each source connects to the exact immutable server configuration and returns signed account identity, trade mode, margin/account mode, currency, leverage, and capability evidence without returning the password.
 6. The API accepts the account only when both fresh independent attestations match and positively report `DEMO` for the exact account/configuration.
 7. The trader sees verified status, currency, leverage, and masked account identifier.
+
+M7-C3 operationally performs steps 4-6 through an assigned terminal and the separate
+read-only `ruach-independent-demo-verifier`. The verification request is idempotent,
+expires after two minutes, and uses evidence that is valid for at most 30 seconds.
+Closing the verifier, losing either source, changing credentials, using a common host,
+or observing anything other than a connected Deriv demo hedging account leaves the
+account non-active. Verification does not start the EA; the release gate remains
+closed.
 
 ### Alternate and failure paths
 
@@ -87,7 +91,23 @@ The trader cannot skip device binding, positive demo verification, artifact read
 - Changing credentials creates a new encrypted version, reverifies the account, and stops/quarantines any deployment until verification succeeds.
 - A later demo-mode mismatch immediately disables automated trading, raises a critical incident, and quarantines the deployment.
 
-## 5. EA upload sequence
+## 5. AI chart scanner
+
+1. From Performance, the trader selects one PNG or JPEG forex-chart screenshot up to
+   10 MiB.
+2. The API authenticates the private device workspace, creates an owner-scoped record and
+   object key, audits the request, and returns a five-minute PUT URL.
+3. The app uploads directly to private storage, then requests analysis for that record ID.
+4. The API owner-constrains the lookup, transactionally admits one analysis, retrieves the
+   exact object, and validates actual size, signature, dimensions, and pixel count.
+5. The API sends the validated image to Google Gemini `generateContent` from the server
+   with `store: false` and requests strict `RT-CHART-ANALYSIS-1` output.
+6. The app displays the visible instrument/timeframe when available, `BUY`, `SELL`, or
+   `WAIT`, confidence, pattern evidence, levels, invalidation, risk notes, and limitations.
+7. The result is informational and cannot create a deployment command or trading effect.
+   Non-chart or weak evidence returns `WAIT`; provider failure remains safely retryable.
+
+## 6. EA upload sequence
 
 ### Preconditions
 
@@ -133,7 +153,7 @@ sequenceDiagram
 - The platform does not decompile, disassemble, infer strategy logic, or compile source.
 - Signed download URLs are issued only to an assigned terminal or authenticated artifact-gate workload after authorization and expire quickly.
 
-## 6. Configure the ready deployment
+## 7. Configure the ready deployment
 
 1. The trader selects the ready EA version and optional ready `.set` version.
 2. The trader selects the dual-source verified demo account, a broker-reported chart symbol, and one supported chart timeframe. The UI states that these select the attachment chart and do not prevent an opaque EA from trading another broker-permitted symbol.
@@ -146,7 +166,7 @@ sequenceDiagram
 
 Errors retain the trader's safe local form state but never retain the broker password. Conflicting active resources, stale version, unsupported symbol, non-ready artifact, or invalid policy is rejected with a field-safe error.
 
-## 7. Provision and install
+## 8. Provision and install
 
 The detailed machine sequence is in [terminal-agent-design.md](./terminal-agent-design.md). The user-visible flow is:
 
@@ -160,7 +180,7 @@ The detailed machine sequence is in [terminal-agent-design.md](./terminal-agent-
 
 Failures show a safe reason code and correlation ID. Retry reuses idempotent work or performs cleanup first; it cannot create a second active instance for the deployment.
 
-## 8. Start and stop sequence
+## 9. Start and stop sequence
 
 ```mermaid
 sequenceDiagram
@@ -213,7 +233,7 @@ sequenceDiagram
 - If confirmation cannot be obtained, the deployment becomes `DEGRADED` or `QUARANTINED`; it must not be presented as stopped.
 - Duplicate taps, including after session refresh/relogin, return the original stable command intent. An uncertain broker cancellation enters reconciliation and is not blindly resubmitted.
 
-## 9. Monitor deployment
+## 10. Monitor deployment
 
 1. The deployment screen shows state, safe reason, terminal/independent-safety connection, dual demo-attestation freshness, account mode, automation state, chart attachment metadata, and last heartbeat.
 2. Account cards show balance, equity, margin, free margin, margin level, profit, and currency with the source capture time.
@@ -222,7 +242,7 @@ sequenceDiagram
 5. The event timeline correlates requested commands, agent acknowledgments, state transitions, incidents, and notifications.
 6. Push opens the owned resource only after normal authentication; notification text contains no secrets or full account identifiers.
 
-## 10. Risk-breach flow
+## 11. Risk-breach flow
 
 ```mermaid
 sequenceDiagram
@@ -262,7 +282,7 @@ sequenceDiagram
 - Close-all success requires a fresh account-wide snapshot with zero pending orders and zero targeted positions. Partial/unknown cancellation or closure remains a critical incident with stable-identifier results and no automatic resubmission.
 - Missing/stale snapshots, terminal disconnection, invalid signatures, and evaluator failure trigger the same fail-safe stop/quarantine path.
 
-## 11. Emergency stop and close-all
+## 12. Emergency stop and close-all
 
 ### Emergency stop
 
@@ -281,14 +301,14 @@ sequenceDiagram
 5. The API reconciles broker-effect intents against subsequent fresh order/position snapshots. A timeout becomes outcome unknown; it is not automatically resent.
 6. Any remaining/uncertain order or position keeps the incident open and produces escalation guidance.
 
-## 12. Restart terminal
+## 13. Restart terminal
 
 - Restart is available only for an assigned non-terminated instance and requires a reason.
 - The agent first advances the safety epoch, disables automation, cancels pending orders, records a final account-wide snapshot if possible, closes the MT5 job, starts the same approved instance context, obtains matching dual demo/account-mode proof, and reports health.
 - If the EA was running, restart does not silently resume it. The deployment returns to `STOPPED` unless an explicitly approved restart workflow uses `RESTARTING` followed by guarded `STARTING`.
 - Failure leaves the deployment `DEGRADED`, `QUARANTINED`, or `FAILED`; never falsely `RUNNING`.
 
-## 13. Terminate and remove
+## 14. Terminate and remove
 
 1. The trader must stop the EA and confirm pending-order cancellation before normal termination; emergency termination advances the safety epoch and begins by fencing/disabling automation and cancelling pending orders.
 2. The app explains that termination does not guarantee positions are closed and offers the separate close-all flow.
@@ -298,7 +318,7 @@ sequenceDiagram
 6. Historical snapshots, commands, events, incidents, and audit data remain according to policy.
 7. Failed cleanup keeps an operator task open; the platform does not mark local cleanup complete without evidence.
 
-## 14. Support and admin flows
+## 15. Support and admin flows
 
 ### Support diagnosis
 
@@ -315,7 +335,7 @@ sequenceDiagram
 3. Suspected compromise triggers host quarantine, certificate revocation, command/credential lease revocation, deployment quarantine, and incident response.
 4. Host reuse requires rebuild/re-attestation, not merely process restart.
 
-## 15. Global failure presentation rules
+## 16. Global failure presentation rules
 
 | Scenario | Safe platform behavior | Trader-facing truth |
 | --- | --- | --- |
@@ -331,7 +351,7 @@ sequenceDiagram
 | Control-plane/Python-agent outage | Independent host safety guard advances epoch, disables/cancels/stops by policy | “Status may be stale”; operations use outage runbook |
 | Restored control plane has stale epoch | Agents reject its commands/leases and stay safe | “Recovery reconciliation required” |
 
-## 16. Flow-level acceptance checklist
+## 17. Flow-level acceptance checklist
 
 - No flow permits a real/unknown or single-source-attested account, duplicated cross-tenant external account, `.mq5`, DLL, archive, ineligible/unproven artifact profile, shared Windows host, unbound device, stale-epoch/fence command, or start with stale account-wide risk monitoring.
 - Every sensitive success and failure is linked by correlation ID to an immutable audit event.

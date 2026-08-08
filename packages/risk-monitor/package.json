@@ -8,5 +8,12 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && jest --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
+  },
+  "dependencies": {
+    "@ruach/database": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/jest": "30.0.0",
+    "jest": "30.4.2"
   }
 }

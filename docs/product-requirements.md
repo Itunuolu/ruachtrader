@@ -14,18 +14,21 @@ RuachTrader is an execution and supervision platform, not an investment adviser 
 
 ## 2. Goals
 
-- Provide a secure end-to-end path from trader registration to operation of one `.ex5` EA on one MT5 demo account.
+- Provide a secure end-to-end path from automatic Android device-workspace provisioning to operation of one `.ex5` EA on one MT5 demo account.
 - Make deployment lifecycle and command outcomes visible, auditable, retry-safe, and understandable to a non-technical trader.
 - Isolate uploaded artifacts, broker credentials, terminals, users, and commands.
 - Give traders remote start, stop, restart, emergency-stop, and close-all controls with honest outcome reporting.
 - Collect timely account, position, order, deal, terminal, and risk telemetry.
 - Enforce supervisory account-level risk policies and fail safe when monitoring cannot be trusted.
+- Let a trader submit a private forex-chart screenshot for an AI-generated, non-executing
+  pattern summary and explicitly uncertain `BUY`, `SELL`, or `WAIT` demo signal.
 - Give administrators and support staff the least privilege necessary to operate and diagnose the platform.
 
 ## 3. Non-goals
 
 - Live or real-money trading.
-- Guaranteed profitability, performance predictions, trade advice, signals, or strategy recommendations.
+- Guaranteed profitability, personalized investment advice, automated chart-signal execution,
+  or claims that an AI chart observation predicts future performance.
 - Compiling `.mq5`, editing EA logic, decompiling, disassembling, or reverse engineering EAs.
 - DLL imports or arbitrary native extensions.
 - EA marketplace, social/copy trading, backtesting, optimization, strategy development, or VPS resale.
@@ -70,6 +73,7 @@ These assumptions are part of the draft baseline and require approval with this 
 | A-28 | Registration is self-service, but production access may be feature-gated by an administrator during a controlled pilot. |
 | A-29 | Legal jurisdiction, privacy policy, data residency, final retention, recovery objectives, and supported broker list are release-blocking business decisions. |
 | A-30 | Documentation produced in this milestone defines scope but does not authorize application code, infrastructure provisioning, live accounts, or production deployment. |
+| A-31 | The approved M7-D chart scanner accepts a private PNG or JPEG forex-chart screenshot and returns an informational `BUY`, `SELL`, or `WAIT` scenario with visible-evidence patterns, uncertainty, and risk limitations. It cannot invoke deployment commands, place or close trades, modify an EA, use broker credentials, or claim profitability. Chart images and results are tenant-owned, audited, and sent only by the server to the Google Gemini Developer API `generateContent` endpoint with request storage disabled. Production/pilot traffic requires a billing-enabled project whose data-use terms have been approved; unpaid-tier keys are limited to non-sensitive synthetic testing. |
 
 ## 5. Actors and authorization intent
 
@@ -80,14 +84,14 @@ These assumptions are part of the draft baseline and require approval with this 
 | `PLATFORM_ADMIN` | Operate platform | Manage broker/server catalog, terminal hosts, agent certificates, user disablement, quarantine, and release controls | View secrets or EA content; bypass ownership/audit/demo-only enforcement; silently mutate trader configuration |
 | `TERMINAL_AGENT` | Machine identity for assigned host/instances | Claim assigned commands, obtain scoped leases, report heartbeats/events/snapshots/results | Human login; arbitrary tenant access; create commands; access unassigned artifacts or credentials |
 
-Authorization is deny-by-default. Public endpoints are limited to registration, login, refresh, password-reset initiation/completion, service health with no sensitive detail, and public configuration required to start the client. Public status must be explicitly documented.
+Authorization is deny-by-default. Public endpoints are limited to passwordless device-workspace bootstrap, legacy registration/login/recovery compatibility, refresh, service health with no sensitive detail, and public configuration required to start the client. Public status must be explicitly documented.
 
 ## 6. Functional requirements
 
 ### 6.1 Identity, sessions, and account security
 
-- **FR-ID-01:** A trader can register using a normalized unique email address, verify the address, and set a password that meets the approved password policy.
-- **FR-ID-02:** Login returns a short-lived access token and a rotating refresh token bound to a registered device and server-side session.
+- **FR-ID-01:** The Android app has no login, signup, or email-verification interface. On first launch it creates a high-entropy installation credential in Android secure storage and silently provisions one private device workspace.
+- **FR-ID-02:** Device-workspace bootstrap returns a short-lived access token and a rotating refresh token bound to the active Android device and server-side session. The raw installation credential is never persisted by the API.
 - **FR-ID-03:** Refresh-token reuse revokes the affected token family and active session, generates an audit event, and alerts the trader.
 - **FR-ID-04:** Logout revokes the current session; “logout all” revokes all sessions and refresh tokens.
 - **FR-ID-05:** Password reset uses single-use, expiring tokens, invalidates active refresh-token families, and never reveals whether an unknown email exists.
@@ -103,7 +107,7 @@ Authorization is deny-by-default. Public endpoints are limited to registration, 
 
 ### 6.3 Demo trading account
 
-- **FR-ACC-01:** A trader selects a curated broker and broker server and submits one MT5 login plus password for a demo account.
+- **FR-ACC-01:** A trader selects a curated broker and broker server and submits one MT5 login plus password for a demo account. The stakeholder-demo catalog is restricted to broker `Deriv` and server `Deriv-Demo`; the password is the Deriv MT5 password, not the main Deriv account password.
 - **FR-ACC-02:** Credentials are envelope-encrypted before persistence and are never returned by any API.
 - **FR-ACC-03:** The assigned-terminal verification source positively reports trade mode `DEMO`, login/account identity, immutable server match, account/margin mode, currency, leverage, capabilities, and connection status; it becomes accepted only with matching independent evidence under FR-ACC-07.
 - **FR-ACC-04:** A real, contest, unknown, or unverifiable account is rejected. A later change away from confirmed demo status immediately disables automated trading and quarantines the deployment.
@@ -170,7 +174,27 @@ Authorization is deny-by-default. Public endpoints are limited to registration, 
 - **FR-AUD-03:** Traders can view audit events about their own resources; support/admin access to audit data is itself audited.
 - **FR-AUD-04:** Required audit taxonomy includes sensitive-proof admission/failure, credential encrypt/lease/use/rotation, external-account collision, both demo attestations and mismatch, artifact lease and each eligibility gate, host allocation/privileged operation/cleanup, command admission/claim/fence/effect-intent/unknown/reconciliation/final result, safety/control epoch changes, pending cancellation/position close outcomes, risk formula/incidents, agent/certificate actions, and backup/restore/re-enrollment. Each records safe actor/target/outcome/correlation evidence.
 
-### 6.10 Administration and support
+### 6.10 AI chart scanner
+
+- **FR-AI-01:** A trader can upload one PNG or JPEG forex-chart screenshot of at most
+  10 MiB through a short-lived private object-storage URL.
+- **FR-AI-02:** The API validates the declared name, media type, byte length, image
+  signature, dimensions, pixel count, ownership, and lifecycle state before analysis.
+- **FR-AI-03:** Analysis uses a server-side Google AI Studio Gemini API credential from a
+  billing-enabled approved project, sends `store: false`, and constrains the response to a
+  versioned schema. An unpaid-tier key may be used only with non-sensitive synthetic test
+  images because its provider data-use terms are unsuitable for private user charts.
+- **FR-AI-04:** Results contain whether a legible forex chart was detected, the visible
+  instrument/timeframe when available, `BUY`, `SELL`, or `WAIT`, integer confidence,
+  visible-evidence patterns, levels, invalidation, risk notes, and limitations.
+- **FR-AI-05:** A non-chart, illegible, ambiguous, or weak-evidence image returns `WAIT`
+  and explanatory limitations; it never fabricates certainty or unseen market data.
+- **FR-AI-06:** Chart analysis is informational and cannot create or admit any deployment,
+  terminal, EA, order, position, or broker command.
+- **FR-AI-07:** Upload, analysis acceptance, completion, rejection, and provider failure
+  are audited without image bytes, signed URLs, provider credentials, or raw provider errors.
+
+### 6.11 Administration and support
 
 - **FR-ADM-01:** Admins manage brokers, broker servers, host availability, compatibility, maintenance, agent identity, and certificate revocation.
 - **FR-ADM-02:** Admins can disable a user, drain/quarantine a host, and execute allowed safety actions with a reason and audit record.
@@ -230,7 +254,7 @@ The authoritative transition graph, transition guards, and terminal states are i
 - 100% of deployment commands have valid signature, expiry, idempotency key, target, actor, and audit linkage.
 - 100% of important state transitions and authorization boundaries have automated tests.
 - No broker password, access token, refresh token, private key, or encryption key appears in application logs or test output.
-- Pilot users can complete registration through clean termination using only the Android app, apart from operator-managed host setup.
+- Pilot users can open the Android app directly on their private dashboard and complete EA upload through clean termination, apart from operator-managed host setup.
 - Risk-staleness and breach exercises reliably disable automated trading and quarantine within the approved tested window, while explicitly documenting that loss limits are not guaranteed.
 
 ## 10. MVP exit criteria

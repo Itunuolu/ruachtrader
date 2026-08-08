@@ -195,6 +195,20 @@ Use for credible widespread command/risk/control compromise or inability to supe
 
 **Recover:** purge only through approved retention-safe exact targets, rotate, validate redaction, rebuild affected artifacts/images if necessary, notify under approved policy, and add regression detectors/tests.
 
+### 8.13a AI chart provider unavailable or invalid
+
+**Contain:** stop new chart-analysis provider calls when authentication, quota, schema, or
+availability errors exceed the alert threshold. Keep affected records `FAILED` with safe
+reason codes. Do not log provider credentials, raw responses, chart bytes, or signed URLs,
+and do not introduce a local trading-signal fallback.
+
+**Recover:** validate the approved server-side credential and model access through a
+non-sensitive synthetic image, confirm the Gemini project has billing enabled and approved
+data terms, restore quota/service, confirm `generateContent` sends `store: false` and the
+`RT-CHART-ANALYSIS-1` schema, then allow explicit user retries. Provider outage never
+changes deployment, terminal, EA, broker, risk, order, or position state. Never test a new
+or unpaid-tier key with a user-provided chart.
+
 ### 8.14 Suspected host/EA isolation compromise
 
 **Contain:** isolate the host through the approved operator path, quarantine its single assigned deployment, revoke agent/host-control identities and leases, and reconcile broker orders/positions independently. Preserve evidence without decompiling the EA.

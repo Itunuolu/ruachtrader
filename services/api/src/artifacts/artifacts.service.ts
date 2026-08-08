@@ -1,0 +1,421 @@
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  ConflictException,
+  BadRequestException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { Queue } from 'bullmq';
+import type { PrismaClient, EaArtifactStatus } from '@ruach/database' with {
+  'resolution-mode': 'import',
+};
+import type { AuditSink } from '@ruach/audit';
+import { DI_TOKENS } from '../common/di-tokens.js';
+import type { CreateArtifactInput, CreateSettingsInput } from './dto/artifact.dto.js';
+import {
+  normalizeFilename,
+  hasAllowedExtension,
+  isPathTraversalSafe,
+  allowedEx5Extensions,
+  allowedSetExtensions,
+  MAX_EX5_SIZE,
+  MAX_SET_SIZE,
+  getEx5ContentRejectionReason,
+  getSetContentRejectionReason,
+} from './dto/artifact.dto.js';
+import { StorageService } from './storage.service.js';
+
+@Injectable()
+export class ArtifactsService {
+  public constructor(
+    @Inject(DI_TOKENS.PRISMA_CLIENT) private readonly prisma: PrismaClient,
+    @Inject(DI_TOKENS.AUDIT_SINK) private readonly auditSink: AuditSink,
+    @Inject(DI_TOKENS.EA_SCAN_QUEUE) private readonly scanQueue: Queue,
+    private readonly storageService: StorageService,
+  ) {}
+
+  public async createEx5Upload(userId: string, input: CreateArtifactInput, correlationId?: string) {
+    const normalizedName = normalizeFilename(input.originalFilename);
+    if (!hasAllowedExtension(normalizedName, allowedEx5Extensions)) {
+      throw new BadRequestException('Only .ex5 files are accepted');
+    }
+    if (!isPathTraversalSafe(normalizedName)) {
+      throw new BadRequestException('Invalid filename');
+    }
+    if (!input.declarationAccepted) {
+      throw new BadRequestException('You must accept the declaration');
+    }
+
+    const storageKey = `users/${userId}/artifacts/${randomUUID()}.ex5`;
+
+    const artifact = await this.prisma.eaArtifact.create({
+      data: {
+        userId,
+        displayName: input.displayName,
+        originalFilename: normalizedName,
+        storageKey,
+        fileSizeBytes: input.fileSizeBytes,
+        declarationAccepted: true,
+        status: 'PENDING' as EaArtifactStatus,
+      },
+    });
+
+    const uploadUrl = await this.storageService.createPresignedPutUrl(
+      storageKey,
+      input.fileSizeBytes,
+    );
+
+    await this.auditSink.append({
+      action: 'EA_ARTIFACT_UPLOAD_REQUESTED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifact.id,
+      targetOwnerUserId: userId,
+      outcome: 'ACCEPTED',
+      ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: { displayName: input.displayName, fileSizeBytes: input.fileSizeBytes },
+    });
+
+    return {
+      id: artifact.id,
+      uploadUrl,
+      storageKey,
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    };
+  }
+
+  public async createSettingsUpload(
+    userId: string,
+    artifactId: string,
+    input: CreateSettingsInput,
+    correlationId?: string,
+  ) {
+    const artifact = await this.prisma.eaArtifact.findUnique({ where: { id: artifactId } });
+    if (!artifact) {
+      throw new NotFoundException('Artifact not found');
+    }
+    if (artifact.userId !== userId) {
+      throw new ForbiddenException();
+    }
+    if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
+      throw new ConflictException('Settings can be changed only while the artifact is pending');
+    }
+
+    const normalizedName = normalizeFilename(input.originalFilename);
+    if (!hasAllowedExtension(normalizedName, allowedSetExtensions)) {
+      throw new BadRequestException('Only .set files are accepted');
+    }
+    if (!isPathTraversalSafe(normalizedName)) {
+      throw new BadRequestException('Invalid filename');
+    }
+
+    const storageKey = `users/${userId}/artifacts/${randomUUID()}.set`;
+
+    const settings = await this.prisma.eaSettingsArtifact.upsert({
+      where: { eaArtifactId: artifactId },
+      create: {
+        eaArtifactId: artifactId,
+        storageKey,
+        fileSizeBytes: input.fileSizeBytes,
+      },
+      update: {
+        storageKey,
+        fileSizeBytes: input.fileSizeBytes,
+        sha256: null,
+      },
+    });
+
+    const uploadUrl = await this.storageService.createPresignedPutUrl(
+      storageKey,
+      input.fileSizeBytes,
+    );
+
+    await this.auditSink.append({
+      action: 'EA_SETTINGS_UPLOAD_REQUESTED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifactId,
+      targetOwnerUserId: userId,
+      outcome: 'ACCEPTED',
+      ...(correlationId !== undefined && { correlationId }),
+    });
+
+    return {
+      id: settings.id,
+      uploadUrl,
+      storageKey,
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    };
+  }
+
+  public async verifySettings(userId: string, artifactId: string, correlationId?: string) {
+    const artifact = await this.prisma.eaArtifact.findUnique({
+      where: { id: artifactId },
+      include: { settings: true },
+    });
+    if (!artifact) throw new NotFoundException('Artifact not found');
+    if (artifact.userId !== userId) throw new ForbiddenException();
+    if (!artifact.settings) throw new NotFoundException('Settings artifact not found');
+    if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
+      throw new ConflictException('Settings can be verified only while the artifact is pending');
+    }
+
+    const objectData = await this.storageService.getObject(artifact.settings.storageKey);
+    if (!objectData) {
+      throw new UnprocessableEntityException('Settings upload not found');
+    }
+    const actualSizeBytes = objectData.body.length;
+    if (
+      objectData.contentLength !== actualSizeBytes ||
+      actualSizeBytes !== artifact.settings.fileSizeBytes ||
+      actualSizeBytes > MAX_SET_SIZE
+    ) {
+      throw new BadRequestException('Settings file size does not match the declared size');
+    }
+    const rejectionReason = getSetContentRejectionReason(objectData.body);
+    if (rejectionReason) throw new BadRequestException(rejectionReason);
+
+    const sha256 = createHash('sha256').update(objectData.body).digest('hex');
+    await this.prisma.eaSettingsArtifact.update({
+      where: { id: artifact.settings.id },
+      data: { sha256 },
+    });
+    await this.auditSink.append({
+      action: 'EA_SETTINGS_VERIFIED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'EA_SETTINGS_ARTIFACT',
+      targetId: artifact.settings.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: { sha256, fileSizeBytes: actualSizeBytes },
+    });
+    return { id: artifact.settings.id, sha256, fileSizeBytes: actualSizeBytes };
+  }
+
+  public async verifyEx5(userId: string, artifactId: string, correlationId?: string) {
+    const artifact = await this.prisma.eaArtifact.findUnique({
+      where: { id: artifactId },
+      include: { versions: { orderBy: { createdAt: 'desc' }, take: 1 } },
+    });
+
+    if (!artifact) {
+      throw new NotFoundException('Artifact not found');
+    }
+    if (artifact.userId !== userId) {
+      throw new ForbiddenException();
+    }
+    if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
+      throw new ConflictException('Artifact is not in PENDING state');
+    }
+
+    const objectData = await this.storageService.getObject(artifact.storageKey);
+    if (!objectData) {
+      throw new UnprocessableEntityException('Upload not found. Please upload the file first.');
+    }
+
+    const actualSizeBytes = objectData.body.length;
+    if (
+      objectData.contentLength !== actualSizeBytes ||
+      actualSizeBytes !== artifact.fileSizeBytes
+    ) {
+      await this.updateStatus(
+        artifact.id,
+        'REJECTED' as EaArtifactStatus,
+        'Uploaded file size did not match the declared size',
+      );
+      throw new BadRequestException('Uploaded file size does not match the declared size');
+    }
+
+    if (actualSizeBytes > MAX_EX5_SIZE) {
+      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'File too large');
+      throw new BadRequestException('File exceeds maximum size');
+    }
+
+    const sha256 = createHash('sha256').update(objectData.body).digest('hex');
+
+    const contentRejectionReason = getEx5ContentRejectionReason(objectData.body);
+    if (contentRejectionReason) {
+      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, contentRejectionReason);
+      throw new BadRequestException(contentRejectionReason);
+    }
+
+    const existingDuplicate = await this.prisma.eaArtifact.findFirst({
+      where: { sha256, status: { not: 'DELETED' as EaArtifactStatus }, id: { not: artifactId } },
+    });
+    if (existingDuplicate) {
+      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'Duplicate artifact');
+      throw new ConflictException('A file with the same content already exists');
+    }
+
+    const versionLabel = `v${(artifact.versions.length + 1).toString()}`;
+    const versionStorageKey = `users/${userId}/artifacts/${randomUUID()}.ex5`;
+
+    await this.storageService.copyObject(artifact.storageKey, versionStorageKey);
+
+    const versionId = await this.prisma.$transaction(async (tx) => {
+      await tx.eaArtifact.update({
+        where: { id: artifact.id },
+        data: {
+          status: 'SCANNING' as EaArtifactStatus,
+          sha256,
+          fileSizeBytes: actualSizeBytes,
+        },
+      });
+
+      const version = await tx.eaVersion.create({
+        data: {
+          eaArtifactId: artifact.id,
+          versionLabel,
+          storageKey: versionStorageKey,
+          sha256,
+          fileSizeBytes: actualSizeBytes,
+        },
+      });
+
+      await tx.artifactScan.create({
+        data: {
+          eaVersionId: version.id,
+          scannerName: 'pending',
+          result: null,
+        },
+      });
+      return version.id;
+    });
+
+    await this.scanQueue.add(
+      'scan',
+      {
+        eaVersionId: versionId,
+        storageKey: versionStorageKey,
+        sha256,
+      },
+      { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+    );
+
+    await this.auditSink.append({
+      action: 'EA_ARTIFACT_UPLOADED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifact.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: { sha256, fileSizeBytes: actualSizeBytes },
+    });
+
+    return { id: artifact.id, status: 'SCANNING', sha256 };
+  }
+
+  public async listArtifacts(userId: string) {
+    return this.prisma.eaArtifact.findMany({
+      where: { userId, status: { not: 'DELETED' as EaArtifactStatus } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        displayName: true,
+        status: true,
+        sha256: true,
+        fileSizeBytes: true,
+        createdAt: true,
+        versions: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { versionLabel: true, createdAt: true },
+        },
+      },
+    });
+  }
+
+  public async getArtifact(userId: string, artifactId: string) {
+    const artifact = await this.prisma.eaArtifact.findUnique({
+      where: { id: artifactId },
+      include: {
+        versions: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            scans: { orderBy: { createdAt: 'desc' }, take: 1 },
+          },
+        },
+        settings: { select: { id: true, fileSizeBytes: true, createdAt: true } },
+      },
+    });
+
+    if (!artifact) {
+      throw new NotFoundException('Artifact not found');
+    }
+    if (artifact.userId !== userId) {
+      throw new ForbiddenException();
+    }
+
+    const downloadUrl =
+      artifact.status === ('READY' as EaArtifactStatus)
+        ? await this.storageService.createPresignedGetUrl(artifact.storageKey)
+        : null;
+
+    return {
+      id: artifact.id,
+      displayName: artifact.displayName,
+      status: artifact.status,
+      sha256: artifact.sha256,
+      fileSizeBytes: artifact.fileSizeBytes,
+      rejectReason: artifact.rejectReason,
+      createdAt: artifact.createdAt,
+      updatedAt: artifact.updatedAt,
+      downloadUrl,
+      versions: artifact.versions.map((v) => ({
+        id: v.id,
+        versionLabel: v.versionLabel,
+        sha256: v.sha256,
+        fileSizeBytes: v.fileSizeBytes,
+        createdAt: v.createdAt,
+        scanResult: v.scans[0]?.result ?? null,
+      })),
+      settings: artifact.settings ?? null,
+    };
+  }
+
+  public async removeArtifact(userId: string, artifactId: string, correlationId?: string) {
+    const artifact = await this.prisma.eaArtifact.findUnique({
+      where: { id: artifactId },
+    });
+
+    if (!artifact) {
+      throw new NotFoundException('Artifact not found');
+    }
+    if (artifact.userId !== userId) {
+      throw new ForbiddenException();
+    }
+
+    await this.prisma.eaArtifact.update({
+      where: { id: artifactId },
+      data: { status: 'DELETED' as EaArtifactStatus, deletedAt: new Date() },
+    });
+
+    await this.auditSink.append({
+      action: 'EA_ARTIFACT_DELETED',
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifact.id,
+      targetOwnerUserId: userId,
+      outcome: 'SUCCEEDED',
+      ...(correlationId !== undefined && { correlationId }),
+    });
+  }
+
+  private async updateStatus(artifactId: string, status: EaArtifactStatus, rejectReason?: string) {
+    await this.prisma.eaArtifact.update({
+      where: { id: artifactId },
+      data: { status, ...(rejectReason !== undefined && { rejectReason }) },
+    });
+  }
+}

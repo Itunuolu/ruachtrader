@@ -7,7 +7,10 @@ name = "ruach-simulated-terminal-agent"
 version = "0.1.0"
 description = "RuachTrader simulated terminal-agent foundation"
 requires-python = ">=3.12"
-dependencies = ["ruach-agent-common==0.1.0"]
+dependencies = [
+    "ruach-agent-common==0.1.0",
+    "ruach-terminal-agent==0.1.0",
+]
 
 [project.scripts]
 ruach-simulated-terminal-agent = "ruach_simulated_terminal_agent.__main__:main"

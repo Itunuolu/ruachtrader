@@ -6,7 +6,7 @@
 
 ## 1. Contract assumptions and rules
 
-- Shared assumptions A-01 through A-30 in [product-requirements.md](./product-requirements.md) and the trust boundaries in [architecture.md](./architecture.md) apply.
+- Shared assumptions A-01 through A-31 in [product-requirements.md](./product-requirements.md) and the trust boundaries in [architecture.md](./architecture.md) apply.
 - This is a semantic API specification, not generated OpenAPI and not application code. Scaffolding must convert it into a versioned machine-readable contract without changing behavior silently.
 - All endpoints require authentication and authorization unless marked **Public**. Authenticated access also verifies tenant ownership or terminal assignment.
 - JSON uses camelCase, UUID strings, UTC ISO 8601 timestamps, boolean literals, and base-10 strings for all financial/price/volume/percentage values.
@@ -52,6 +52,29 @@ Relevant status codes: `400` malformed, `401` unauthenticated, `403` unauthorize
 
 Cross-user lookups return the same `404` shape as an absent resource. The API never reveals resource existence through timing, message, or field variation beyond practical uniformity.
 
+### 2.8 AI chart analysis
+
+All `/v1/chart-analyses` routes require a `TRADER` access token and owner verification.
+`POST /uploads` accepts `originalFilename`, `fileSizeBytes`, and `mimeType` and returns a
+five-minute private object-storage PUT URL. `POST /{id}/analyze` verifies the uploaded
+object before transactionally admitting `PENDING` or retryable `FAILED` state into
+`ANALYZING`. Concurrent or stale admissions return `409`; an already `COMPLETED` resource
+returns its existing result without another provider request.
+
+The server accepts only PNG and JPEG images up to 10 MiB and validates actual signature,
+byte length, dimensions, and bounded pixel count. The analysis result schema is
+`RT-CHART-ANALYSIS-1` and contains `isForexChart`, optional visible
+`instrument`/`timeframe`, `signal` (`BUY`, `SELL`, or `WAIT`), integer
+`confidence` (0–100), `summary`, `patterns`, `supportLevels`, `resistanceLevels`,
+optional `invalidation`, `riskNotes`, and `limitations`. Price-like values remain strings;
+the API does not parse or round them.
+
+Provider unavailability or invalid output moves the resource to retryable `FAILED` with a
+safe reason code and returns `503` without exposing provider output. Invalid uploads move
+to terminal `REJECTED`. `GET /v1/chart-analyses` and
+`GET /v1/chart-analyses/{id}` return owner-only safe metadata/results and never signed
+URLs or image bytes. No chart-analysis route creates trading or deployment commands.
+
 ### 2.4 Pagination and filtering
 
 - Cursor pagination is required for events, commands, snapshots, positions/orders/deals, notifications, audit, users, and hosts.
@@ -86,6 +109,7 @@ Only this table is public. Health responses contain no dependency, version, host
 
 | Method/path | Purpose | Principal controls |
 | --- | --- | --- |
+| `POST /v1/auth/device-workspaces` | Silently provision or resume the Android installation's private workspace | Rate limit, 256-bit installation credential, hash-only persistence, device-scoped session, audit |
 | `POST /v1/auth/registrations` | Register trader | Rate limit, anti-automation, password policy, non-enumeration |
 | `POST /v1/auth/email-verifications` | Confirm single-use email challenge | Token hash, expiry, one use, non-enumeration |
 | `POST /v1/auth/login` | Authenticate and begin device-aware session | Rate limit, lockout/risk controls, generic failure |
@@ -113,6 +137,8 @@ Only this table is public. Health responses contain no dependency, version, host
 
 Access tokens are short-lived. Refresh tokens rotate on every use and are stored only in Android secure storage or approved secure staff-session storage. Device private keys never leave the device.
 
+The Android client uses device-workspace bootstrap and exposes no login, signup, password, or email-verification page. Legacy human-authentication endpoints remain available for backward compatibility and administrative recovery, but are not part of the mobile navigation.
+
 ## 5. Broker and trading-account endpoints
 
 | Method/path | Role | Purpose / key guard |
@@ -125,7 +151,32 @@ Access tokens are short-lived. Refresh tokens rotate on every use and are stored
 | `PUT /v1/trading-accounts/{id}/credentials` | Owner + device/recent auth + `If-Match` | Replace, rotate encrypted credential version, force reverification |
 | `DELETE /v1/trading-accounts/{id}` | Owner + recent auth | Require no active deployment; start safe removal |
 
-Create/replace credential input contains the exact immutable `brokerServerId`, MT5 `login` as a string, and write-only `password`. Admission computes a keyed normalized external-account digest and atomically rejects an account already active under any tenant using a uniform non-enumerating conflict. `VERIFIED_DEMO` requires fresh matching assigned-terminal and independent-verifier attestations for server, login identity, trade mode, margin/account mode, currency, and capability profile. Responses expose `loginMask`, not login/ciphertext. Login and global-conflict failures do not reveal which credential element/account matched.
+Create/replace credential input contains the exact immutable `brokerServerId`, MT5 `login` as a string, and write-only `password`. For the stakeholder-demo build, the only enabled catalog entry is `Deriv` / `Deriv-Demo`, and the submitted password is the Deriv MT5 password rather than the main Deriv account password. Admission computes a keyed normalized external-account digest and atomically rejects an account already active under any tenant using a uniform non-enumerating conflict. `VERIFIED_DEMO` requires fresh matching assigned-terminal and independent-verifier attestations for server, login identity, trade mode, margin/account mode, currency, and capability profile. Responses expose `loginMask`, not login/ciphertext. Login and global-conflict failures do not reveal which credential element/account matched.
+
+The M7-C3 implementation requires `Idempotency-Key` and body
+`{"deploymentId":"<owned stopped-or-quarantined deployment UUID>"}` on the
+verification-command endpoint. The API creates one two-minute durable challenge and
+binds it to the account, deployment, assigned terminal/host, and the next accepted
+trusted-telemetry sequence/digest. Credential replacement expires an active challenge
+and changes any prior verification to `STALE`.
+
+Machine-only M7-C3 routes are:
+
+| Method/path | Machine identity | Purpose / key guard |
+| --- | --- | --- |
+| `POST /v1/terminal/demo-attestations` | Assigned terminal token | Submit `ASSIGNED_TERMINAL` evidence signed with the terminal-only attestation key/domain |
+| `POST /v1/demo-verifier/claims` | Independent-verifier token | Atomically claim one telemetry-bound challenge and receive one just-in-time credential package |
+| `POST /v1/demo-verifier/attestations` | Independent-verifier token | Submit `INDEPENDENT_VERIFIER` evidence signed with the verifier-only key/domain |
+
+The verifier process ID, verifier host ID, API token, and signing key are distinct from
+the assigned terminal. The API refuses a verifier host equal to the assigned host.
+Evidence has a 30-second maximum lifetime and both sources must match the exact server,
+broker, keyed login digest, positive `DEMO` environment/trade mode, `HEDGING` account
+mode, currency, capability profile, and challenge telemetry binding. A validly signed
+real, contest, unknown, disconnected, stale, replayed, common-host, or conflicting
+observation fails closed and is audited. Passwords are disclosed only in the
+authenticated one-time machine claim response, are never placed in evidence/audit/logs,
+and are never returned to a human client.
 
 ## 6. Deployment and artifact upload endpoints
 
@@ -159,7 +210,7 @@ The upload/download lease record is identity, target, and purpose-bound, but a c
 
 ### 6.3 Finalization
 
-Finalization supplies upload IDs and storage-issued checksum/version evidence, not arbitrary object keys. The API reconciles with storage using its own identity, then queues three independent outcomes: observable artifact-policy facts, malware scanning, and an isolated approved-build compatibility run. `READY` requires the exact immutable hash to be `OBSERVED_CONFORMING`, malware `CLEAN`, compatibility `COMPATIBLE`, and self-contained MVP eligibility `ELIGIBLE`. None of those results claims to prove future EA behavior, DLL/WebRequest absence, symbol confinement, or risk safety; uncertainty is `INCOMPATIBLE`/`ERROR`, never clean.
+Finalization supplies upload IDs and storage-issued checksum/version evidence, not arbitrary object keys. The API reconciles with storage using its own identity, then queues three independent outcomes: observable artifact-policy facts, malware scanning, and an isolated approved-build compatibility run. Optional `.set` content is accepted only as bounded UTF-8 or UTF-16LE `key=value` data; malformed entries, binary/archive content, traversal paths, absolute paths, and URLs are rejected, and the server-computed SHA-256 must be stored before deployment. `READY` requires the exact immutable hash to be `OBSERVED_CONFORMING`, malware `CLEAN`, compatibility `COMPATIBLE`, and self-contained MVP eligibility `ELIGIBLE`. None of those results claims to prove future EA behavior, DLL/WebRequest absence, symbol confinement, or risk safety; uncertainty is `INCOMPATIBLE`/`ERROR`, never clean.
 
 ### 6.4 Configuration
 
@@ -173,6 +224,8 @@ Configuration input contains owned `tradingAccountId`, owned `riskPolicyId`, exa
 | `GET /v1/risk-policies/current` | `TRADER` | Read latest owned policy and exact semantics |
 | `GET /v1/risk-policies/{id}` | Owner | Read a specific immutable version |
 | `POST /v1/risk-policies/{id}/replacements` | Owner + device proof | Create new version; does not silently mutate deployment |
+| `POST /v1/risk/incidents/{id}/acknowledge` | Owner or platform admin | Acknowledge an owned active incident; does not clear quarantine or the host latch |
+| `POST /v1/risk/incidents/{id}/resolve` | Owner or platform admin | Require `Idempotency-Key` and request asynchronous safe-state reconciliation |
 
 Risk payload fields match `RiskPolicy` in [data-model.md](./data-model.md) and are nullable only where the approved minimum policy allows. Amounts/percentages/volumes are decimal strings; position/pending-order counts are integers. The response includes formula version, baseline/high-water/deposit/withdrawal/correction semantics, pending-exposure semantics, and the trader's supervisory-risk acknowledgment timestamp.
 
@@ -192,7 +245,7 @@ Command request includes `type`, type-specific `parameters`, expected deployment
 | --- | --- | --- |
 | `PROVISION` | None | `READY`; dual demo attestation, eligible compatibility profile, one-tenant host; success advances to safe `STOPPED` |
 | `INSTALL_EA` | Internal only: exact version references | Agent/orchestrator only; verified hashes installed with correct ACLs |
-| `START_EA` | None | `STOPPED`, matching fresh dual demo proof, healthy independent safety guard/risk/agent, current epochs; success means EA running and account-wide monitoring confirmed |
+| `START_EA` | None from the client; the service injects the assigned terminal's published `runtimeManifestDigest` and positive `runtimeManifestGeneration` | `STOPPED`, matching immutable manifest, fresh dual demo proof, healthy independent safety guard/risk/agent, current epochs; M6 remains activation-gated and success means EA running only after the M7 release gate |
 | `STOP_EA` | Optional safe reason code | Atomically advances safety epoch; success means automation off, EA stopped, and zero pending orders; open positions are unchanged |
 | `RESTART_TERMINAL` | Required reason code | Controlled states; success returns healthy `STOPPED`, never silently resumes |
 | `DISABLE_AUTOMATED_TRADING` | Safety reason | High priority; advances safety epoch; success means MT5 reports automation disabled; normally paired with pending-order cancellation |
@@ -204,6 +257,30 @@ Command request includes `type`, type-specific `parameters`, expected deployment
 | `TERMINATE_DEPLOYMENT` | Acknowledgment that open positions may remain | Advances safety epoch, disables/stops EA, cancels pending orders, reconciles exposure, revokes leases, destroys manifest resources; unresolved pending orders or uncertain cleanup prohibit `TERMINATED` |
 
 The API does not accept arbitrary command names, local paths, shell text, MT5 scripts, URLs, credentials, DLL settings, or raw terminal configuration.
+
+M7-C3 removes dual-demo attestation from the list of unimplemented activation guards.
+`START_EA` still fails closed after all available telemetry, risk, independent-safety,
+and dual-demo checks with `M7 activation gate: release evidence is not yet approved`.
+This milestone does not authorize a live account or make uploaded EA execution
+reachable.
+
+An `INSTALL_EA` success result is accepted only when it includes a lowercase SHA-256 `runtimeManifestDigest` and positive safe-integer `runtimeManifestGeneration`. The API persists both on the command's still-assigned `TerminalInstance` in the same transaction that advances the deployment to `STOPPED`; malformed or cross-target results fail closed. All `START_EA` admission paths reject client parameters and inject this service-owned binding before RT-CMD-1 signing.
+
+M7-A introduces `POST /v1/terminal/telemetry/snapshots` for the existing machine-authenticated terminal API. The request is a strict `RT-TELEMETRY-1` envelope with a separate HMAC key, fixed key ID/algorithm, canonical payload digest, assigned terminal/deployment IDs, fresh UTC capture time, durable positive sequence, hedging/demo mode, exact Decimal(20,6)-compatible strings, stable tickets, and account-wide counts. The API verifies authenticity before assignment lookup and advances the terminal's last-valid sequence/digest/time in the same transaction as snapshot persistence. Exact duplicate delivery is idempotent; stale, changed, cross-assignment, real-account, disconnected, unsupported-mode, over-precision, or malformed input is rejected and does not refresh trusted health. The legacy `POST /v1/terminal/snapshots` response remains compatible but its unsigned data is explicitly ineligible for health, risk, or activation evidence.
+
+The M7-A activation-readiness gate checks the immutable runtime manifest and current trusted telemetry binding, but remains closed even when both pass. `START_EA` cannot be admitted until later M7 work persists and validates current risk evaluation, dual demo attestation, independent safety-guard evidence, and explicit release approval.
+
+M7-B binds each risk evaluation to `deploymentId`, risk-policy version, authenticated account-snapshot ID/sequence/digest, and an idempotent evidence key. Queue jobs carry identifiers only; the worker reloads the policy, assignment, terminal telemetry fence, account snapshot, every position, and every pending order from the database. Decimal policy/input values use at most six fractional digits without rounding; daily-loss and drawdown limits compare absolute magnitudes so legacy negative and UI-positive representations have one explicit meaning. Missing configured metrics, stale or invalid telemetry, exposure-count mismatch, aggregate-volume mismatch, or a limit breach fails closed. A failing evaluation transaction advances the deployment safety epoch once, changes the status to `QUARANTINED`, disables the runtime state, opens deduplicated incidents, and creates expiring `DISABLE_AUTOMATED_TRADING`, `STOP_EA`, and `CANCEL_PENDING_ORDERS` command intents. Command results update their linked risk-action records but cannot move a quarantined deployment back to `STOPPED`.
+
+Passing risk evidence is stored on the still-bound terminal only if its latest telemetry sequence and digest remain unchanged. Policy changes, pauses, and resumes increment the policy version and invalidate prior passing evidence. Risk-resource reads and mutations verify deployment ownership; acknowledgment does not clear a guard. The `START_EA` gate requires current matching risk evidence and no blocking incident, while M7-C dual-demo/release blockers remain closed.
+
+M7-C1 adds a one-way cloud attestation lease and a separately signed host-guard evidence channel. After accepting a current `RT-TELEMETRY-1` snapshot for an assigned terminal with a published manifest, the API may return a maximum-15-second `RT-SAFETY-LEASE-1` envelope bound to the exact host, terminal, deployment, manifest digest, safety epoch, telemetry sequence/digest, capture time, automation observation, and authorized stopped runtime state. The lease uses a purpose-specific signing key that is distinct from telemetry, command, local IPC, and host-evidence keys. The Python terminal agent can relay this envelope but cannot create or extend it.
+
+The separately supervised host-control service verifies the lease and local manifest/application-control/runtime state, durably fences sequence and epoch rollback, and emits `RT-SAFETY-EVIDENCE-1` with its own purpose-specific key. `POST /v1/terminal/safety/evidence` verifies authenticity before assignment lookup, then requires the current host/terminal/deployment, manifest, safety epoch, and latest trusted telemetry binding in one transaction. Only fresh `HEALTHY` evidence proving a stopped runtime and disabled automation can satisfy activation readiness; `CONTAINED`, `UNSAFE`, stale, replayed, changed, cross-assignment, or old-epoch evidence is stored or rejected as appropriate but never advances healthy readiness. Lease expiry independently invokes local containment and latches the guard unhealthy. A later ordinary telemetry lease can report that containment against current cloud state but cannot clear it. M7-C1 does not open trading.
+
+M7-C2 implements that explicit latch-clear path. `POST /v1/risk/incidents/{id}/resolve` returns `202` and creates a durable `SafetyReconciliation`; it never resolves the incident synchronously. Admission requires owner authorization, an acknowledged target, every active incident acknowledged, a quarantined assigned deployment, fresh exact trusted demo/hedging telemetry with automation off and zero pending orders, current passed risk evidence, current host `CONTAINED` evidence, and executed disable/stop/cancel-pending actions. The next matching safe snapshot may receive a maximum-15-second `RT-SAFETY-RECONCILIATION-1` authorization signed with a fourth purpose-specific key.
+
+The terminal agent relays but cannot mint this authorization over strict `RT-HOST-4`. The host verifies signature, expiry, exact host/terminal/deployment/manifest/epoch/telemetry binding, AppLocker eligibility, stopped runtime state, and its durable `CONTAINED` latch. It consumes the reconciliation ID once and emits `RECONCILIATION_SAFE_STOPPED` evidence; exact retries return the original evidence and changed reuse is rejected. API acceptance atomically completes the reconciliation, resolves acknowledged incidents, changes `QUARANTINED` to `STOPPED`, increments the safety epoch, and invalidates prior risk-pass evidence. It never transitions to `RUNNING`. Matching independent dual-demo attestation, destructive approved-Windows proof, and explicit release evidence remain hard blockers.
 
 Emergency commands use reserved rate-limit capacity and priority but remain authenticated, authorized, signed, expiring, idempotent, and audited. Rate limiting must prevent abuse without making the emergency lane unavailable to the legitimate owner.
 

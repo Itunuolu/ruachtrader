@@ -1,18 +1,8 @@
-import { loadAdminEnvironment } from '../environment';
+import { redirect } from 'next/navigation';
+import { getSession } from '../lib/auth';
 
-export default function Home(): React.ReactElement {
-  const environment = loadAdminEnvironment();
-
-  return (
-    <main>
-      <section aria-labelledby="foundation-title">
-        <p className="eyebrow">Milestone 1</p>
-        <h1 id="foundation-title">{environment.NEXT_PUBLIC_APP_NAME}</h1>
-        <p>
-          The administration dashboard foundation is healthy. Authentication, broker, artifact,
-          terminal, and trading features are intentionally not implemented.
-        </p>
-      </section>
-    </main>
-  );
+export default async function Home(): Promise<React.ReactElement> {
+  const session = await getSession();
+  if (session) redirect('/dashboard');
+  redirect('/login');
 }

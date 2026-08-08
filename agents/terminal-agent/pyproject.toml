@@ -5,12 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ruach-terminal-agent"
 version = "0.1.0"
-description = "RuachTrader non-admin terminal-agent foundation"
+description = "RuachTrader Windows MetaTrader 5 terminal agent"
 requires-python = ">=3.12"
-dependencies = ["ruach-agent-common==0.1.0"]
+dependencies = [
+    "ruach-agent-common==0.1.0",
+    "ruach-host-control-service==0.1.0",
+]
+
+[project.optional-dependencies]
+mt5 = [
+    "MetaTrader5>=5.0",
+    "psutil>=7.0,<8.0",
+]
+test = ["pytest>=9.0"]
 
 [project.scripts]
 ruach-terminal-agent = "ruach_terminal_agent.__main__:main"
+ruach-independent-demo-verifier = "ruach_terminal_agent.independent_demo_verifier:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

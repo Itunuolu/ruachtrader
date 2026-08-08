@@ -1,0 +1,2 @@
+# Empty required placeholder; the generic-api-key rule treats the variable name as a secret.
+agents/host-control-service/.env.example:generic-api-key:8

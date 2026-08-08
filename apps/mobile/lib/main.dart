@@ -1,7 +1,65 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'design_system.dart';
+import 'services/api_service.dart';
+import 'services/api_client.dart';
+import 'services/real_api_service.dart';
+import 'services/secure_storage_service.dart';
+import 'services/websocket_service.dart';
+import 'services/notification_service.dart';
+import 'providers/auth_provider.dart';
+import 'providers/accounts_provider.dart';
+import 'providers/artifacts_provider.dart';
+import 'providers/deployments_provider.dart';
+import 'providers/dashboard_provider.dart';
+import 'providers/notifications_provider.dart';
+import 'providers/wizard_provider.dart';
+import 'providers/devices_provider.dart';
+import 'providers/chart_analysis_provider.dart';
+import 'router.dart';
 
-void main() {
-  runApp(const RuachTraderApp());
+String _defaultBaseUrl() {
+  // Allow override via --dart-define=API_BASE_URL=http://...
+  const define = String.fromEnvironment('API_BASE_URL');
+  if (define.isNotEmpty) return define;
+  // Debug devices and emulators reach the local API through `adb reverse`.
+  return 'http://127.0.0.1:3001';
+}
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final storage = SecureStorageService();
+  final api = RealApiService(
+    client: ApiClient(baseUrl: _defaultBaseUrl()),
+    storage: storage,
+  );
+  await api.restoreTokens();
+  final ws = WebSocketService();
+  final notificationService = NotificationService();
+
+  runApp(
+    MultiProvider(
+      providers: [
+        Provider<ApiService>.value(value: api),
+        Provider<WebSocketService>.value(value: ws),
+        Provider<NotificationService>.value(value: notificationService),
+        ChangeNotifierProvider(create: (_) => AuthProvider(api)),
+        ChangeNotifierProvider(create: (_) => AccountsProvider(api)),
+        ChangeNotifierProvider(create: (_) => ArtifactsProvider(api)),
+        ChangeNotifierProvider(create: (_) => DeploymentsProvider(api)),
+        ChangeNotifierProvider(create: (_) => DashboardProvider(api, ws)),
+        ChangeNotifierProvider(create: (_) => NotificationsProvider(api)),
+        ChangeNotifierProvider(create: (_) => DevicesProvider(api)),
+        ChangeNotifierProvider(create: (_) => ChartAnalysisProvider(api)),
+        ChangeNotifierProvider(create: (_) => WizardProvider()),
+      ],
+      child: const RuachTraderApp(),
+    ),
+  );
+
+  ws.connect();
+  notificationService.init();
 }
 
 class RuachTraderApp extends StatelessWidget {
@@ -12,49 +70,11 @@ class RuachTraderApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'RuachTrader',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF176B55)),
-        useMaterial3: true,
-      ),
-      home: const FoundationScreen(),
-    );
-  }
-}
-
-class FoundationScreen extends StatelessWidget {
-  const FoundationScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Semantics(
-            label: 'RuachTrader mobile foundation is ready',
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.shield_outlined,
-                  color: Theme.of(context).colorScheme.primary,
-                  size: 48,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'RuachTrader',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Demo-only mobile foundation',
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      theme: RuachTheme.light,
+      darkTheme: RuachTheme.dark,
+      themeMode: ThemeMode.system,
+      initialRoute: '/',
+      onGenerateRoute: generateRoute,
     );
   }
 }

@@ -5,7 +5,7 @@
 
 ## 1. Planning assumptions
 
-- Shared assumptions A-01 through A-30 in [product-requirements.md](./product-requirements.md) apply.
+- Shared assumptions A-01 through A-31 in [product-requirements.md](./product-requirements.md) apply.
 - Milestones are ordered by safety dependencies, not merely visible product value. A later milestone cannot weaken an earlier acceptance criterion.
 - “Complete” means implementation, migrations/contracts, tests, security evidence, operations evidence, documentation, and required checks are all complete.
 - No milestone connects a real account. Demo credentials are synthetic/dedicated, stored only in approved secret systems, and test environments are network-blocked from known real endpoints.
@@ -256,6 +256,26 @@ Implement signed account-wide mode/position/pending-order/deal snapshots, histor
 
 Risk formula specification, Decimal/property suite, measured breach/staleness response report, broker-failure/partial-close drills, notification redaction/retry tests, and product/legal wording approval.
 
+### Approved bounded extension: M7-D — AI chart scanner
+
+M7-D adds a private, owner-isolated PNG/JPEG forex-chart upload and a server-side
+multimodal analysis. It returns a schema-constrained, non-executing `BUY`, `SELL`, or
+`WAIT` demo scenario, confidence, visible-evidence patterns, levels, invalidation, risk
+notes, and limitations.
+
+The approved implementation uses the Google Gemini Developer API `generateContent`
+endpoint with a server-only Google AI Studio key, `store: false`, and
+`gemini-2.5-flash` as the default model. Pilot/production use requires a billing-enabled
+project with approved data terms; unpaid quota is restricted to non-sensitive synthetic
+testing.
+
+Acceptance requires actual image validation, private object keys, authenticated owner-only
+create/list/read/analyze access, transactional lifecycle admission, safe retry behavior,
+provider timeouts and safe errors, provider-side response storage disabled, audit coverage,
+Flutter upload/result/history UX, and regression tests. Non-chart, illegible, ambiguous, or
+weak-evidence input must return `WAIT`. No result can enter the deployment-command,
+terminal-agent, EA, broker-credential, order, or position paths.
+
 ## 12. M8 — Admin, support, immutable audit, and operational readiness
 
 ### Scope
@@ -312,4 +332,4 @@ Signed release checklist, test/security reports, provenance/SBOM, game-day evide
 
 ## 14. Post-MVP boundary
 
-Live trading, multiple accounts/devices/EAs/deployments, multi-tenant Windows hosts, non-self-contained/Market-dependent EAs, iOS, billing, marketplace, strategy analysis, backtesting, organization/team access, arbitrary broker onboarding, and expanded notification channels are not implied by MVP completion. Each requires a separately approved product/security/operational milestone. Live trading in particular requires a new threat model, compliance/legal review, loss-control architecture review, broker certification, support/SLO model, and explicit production authorization.
+Live trading, multiple accounts/devices/EAs/deployments, multi-tenant Windows hosts, non-self-contained/Market-dependent EAs, iOS, billing, marketplace, strategy development, backtesting, organization/team access, arbitrary broker onboarding, and expanded notification channels are not implied by MVP completion. The approved M7-D chart scanner is limited to the non-executing informational contract above. Each other expansion requires a separately approved product/security/operational milestone. Live trading in particular requires a new threat model, compliance/legal review, loss-control architecture review, broker certification, support/SLO model, and explicit production authorization.

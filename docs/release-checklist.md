@@ -28,7 +28,7 @@
 - [ ] Supported broker/MT5 licensing and unattended-operation terms approved.
 - [ ] Matching assigned-terminal and genuinely independent demo/account-mode attestation is validated for every immutable broker/server/build/profile; neither source can self-attest as the other.
 - [ ] Jurisdiction, privacy notice, terms, risk disclosure, data residency, retention/deletion, legal hold, and incident-notification obligations approved.
-- [ ] Key manager/PKI, storage, scanner, push, hosting, observability, and backup providers approved with owners and outage procedures.
+- [ ] Key manager/PKI, storage, scanner, multimodal AI, push, hosting, observability, and backup providers approved with owners and outage procedures.
 - [ ] RPO/RTO/SLO, external restore epoch, risk formula/baseline/pending semantics, account-wide cadence/staleness, command lease/fence/expiry, fixed host capacity `1`, device proof/recovery, and support safety authority approved.
 - [ ] Data inventory and processor/subprocessor records contain no unsupported data collection.
 
@@ -88,6 +88,26 @@
 - [ ] Temporary upload/download URLs are short-lived, exact-object/method/purpose/target bound and absent from logs/audit/analytics.
 - [ ] No compile, execute-during-scan, decompile, disassemble, strategy inspection, or DLL support path exists.
 - [ ] Orphan/rejected/replaced/terminated artifact cleanup and legal-hold behavior verified without broad client-derived deletion.
+
+## 8a. AI chart scanner
+
+- [ ] PNG/JPEG extension, declared MIME/size, actual signature/size, dimension, pixel-count,
+      malformed-header, misleading-file, and oversized cases pass.
+- [ ] Create/list/read/analyze routes require a trader session and return uniform not-found
+      behavior for absent and cross-user chart IDs.
+- [ ] Object keys are server-generated under the owner prefix; signed URLs, image bytes,
+      provider keys, prompts, and raw provider errors are absent from logs/audit/results.
+- [ ] Provider requests use the approved model, bounded timeout, strict
+      `RT-CHART-ANALYSIS-1` output, and provider response storage disabled.
+- [ ] The Google Gemini project has billing enabled, its data-use terms and residency are
+      approved, Gemini API logging is disabled, and every `generateContent` request sends
+      `store: false`; unpaid quota has never received a private user chart.
+- [ ] Non-chart, illegible, ambiguous, refusal, timeout, invalid-schema, authentication,
+      quota, and outage cases fail safely; non-chart input becomes low-confidence `WAIT`.
+- [ ] Static and runtime checks prove chart results cannot create deployment, terminal, EA,
+      broker, risk, order, position, or command effects.
+- [ ] Flutter shows confidence, evidence, limitations, demo-only wording, and recent
+      owner-only results without implying advice or guaranteed profitability.
 
 ## 9. Commands, terminal agent, and Windows isolation
 

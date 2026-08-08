@@ -8,5 +8,1254 @@ datasource db {
   provider = "postgresql"
 }
 
-// Product entities are intentionally deferred to their approved milestones.
+enum UserRole {
+  PLATFORM_ADMIN
+  SUPPORT_AGENT
+  TRADER
+  TERMINAL_AGENT
+}
 
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  LOCKED
+  DISABLED
+  DELETION_PENDING
+  DELETED
+}
+
+enum DeviceStatus {
+  PENDING
+  ACTIVE
+  REVOKED
+  COMPROMISED
+}
+
+enum SessionType {
+  HUMAN_PASSWORD
+  DEVICE_WORKSPACE
+  STAFF_SESSION
+}
+
+enum RevokeReason {
+  USER_LOGOUT
+  USER_LOGOUT_ALL
+  DEVICE_REVOKED
+  TOKEN_REUSE_DETECTED
+  PASSWORD_CHANGED
+  ACCOUNT_DISABLED
+  SESSION_EXPIRED
+  ADMIN_ACTION
+  SECURITY_BREACH
+}
+
+enum AuditActorType {
+  USER
+  MACHINE
+  SYSTEM
+}
+
+enum AuditOutcome {
+  ACCEPTED
+  REJECTED
+  SUCCEEDED
+  FAILED
+}
+
+model User {
+  id                String     @id @default(uuid()) @db.Uuid
+  emailNormalized   String     @unique
+  emailDisplay      String
+  passwordHash      String?
+  role              UserRole   @default(TRADER)
+  status            UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt   DateTime?
+  failedLoginCount  Int        @default(0)
+  lockedUntil       DateTime?
+  passwordChangedAt DateTime   @default(now())
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  version           Int        @default(1)
+
+  traderProfile            TraderProfile?
+  sessions                 UserSession[]
+  emailVerificationTokens  EmailVerificationToken[]
+  devices                  Device[]
+  auditEvents              AuditEvent[]
+  tradingAccounts          TradingAccount[]
+  eaArtifacts              EaArtifact[]
+  chartAnalyses            ChartAnalysis[]
+  deployments              Deployment[]
+  notificationPreferences  NotificationPreference[]
+  notifications            Notification[]
+  safetyReconciliations    SafetyReconciliation[]      @relation("SafetyReconciliationRequester")
+  demoVerificationRequests DemoVerificationChallenge[] @relation("DemoVerificationRequester")
+
+  @@map("users")
+}
+
+model EmailVerificationToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, expiresAt])
+  @@map("email_verification_tokens")
+}
+
+model TraderProfile {
+  id                       String    @id @default(uuid()) @db.Uuid
+  userId                   String    @unique @db.Uuid
+  displayName              String?
+  locale                   String    @default("en")
+  timezone                 String    @default("UTC")
+  termsVersion             String?
+  termsAcceptedAt          DateTime?
+  privacyVersion           String?
+  privacyAcceptedAt        DateTime?
+  riskDisclosureVersion    String?
+  riskDisclosureAcceptedAt DateTime?
+  pilotEnabledAt           DateTime?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  version                  Int       @default(1)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@map("trader_profiles")
+}
+
+model UserSession {
+  id                  String        @id @default(uuid()) @db.Uuid
+  userId              String        @db.Uuid
+  deviceId            String?       @db.Uuid
+  sessionType         SessionType   @default(HUMAN_PASSWORD)
+  refreshFamilyId     String        @db.Uuid
+  authStrength        String        @default("password")
+  lastAuthenticatedAt DateTime      @default(now())
+  lastSeenAt          DateTime      @default(now())
+  ipPrefixOrHash      String?
+  userAgentHash       String?
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  revokeReason        RevokeReason?
+  createdAt           DateTime      @default(now())
+  version             Int           @default(1)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  refreshTokens RefreshToken[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("user_sessions")
+}
+
+model RefreshToken {
+  id                String    @id @default(uuid()) @db.Uuid
+  sessionId         String    @db.Uuid
+  familyId          String    @db.Uuid
+  parentTokenId     String?   @db.Uuid
+  tokenHash         String    @unique
+  issuedAt          DateTime  @default(now())
+  expiresAt         DateTime
+  consumedAt        DateTime?
+  revokedAt         DateTime?
+  replacedByTokenId String?   @db.Uuid
+  reuseDetectedAt   DateTime?
+
+  session UserSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Device {
+  id                     String       @id @default(uuid()) @db.Uuid
+  userId                 String       @db.Uuid
+  platform               String       @default("android")
+  publicKey              String?
+  keyAlgorithm           String?
+  keyAttestationLevel    String?
+  attestationEvaluatedAt DateTime?
+  appInstallationIdHash  String?
+  deviceLabel            String?
+  appVersion             String?
+  osVersion              String?
+  pushTokenCiphertext    String?
+  pushTokenKeyMetadata   String?
+  status                 DeviceStatus @default(PENDING)
+  boundAt                DateTime?
+  lastSeenAt             DateTime?
+  revokedAt              DateTime?
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
+  version                Int          @default(1)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, status], name: "one_active_device_per_user")
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("devices")
+}
+
+enum BrokerStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum TradingAccountStatus {
+  PENDING
+  ACTIVE
+  ERROR
+  REMOVED
+}
+
+enum DemoVerificationStatus {
+  PENDING
+  VERIFYING
+  VERIFIED_DEMO
+  REJECTED
+  STALE
+}
+
+enum DemoVerificationChallengeStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum DemoAttestationSource {
+  ASSIGNED_TERMINAL
+  INDEPENDENT_VERIFIER
+}
+
+model Broker {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String       @unique
+  status    BrokerStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  version   Int          @default(1)
+
+  servers BrokerServer[]
+
+  @@map("brokers")
+}
+
+model BrokerServer {
+  id        String   @id @default(uuid()) @db.Uuid
+  brokerId  String   @db.Uuid
+  name      String
+  isDemo    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  version   Int      @default(1)
+
+  broker          Broker           @relation(fields: [brokerId], references: [id], onDelete: Restrict)
+  tradingAccounts TradingAccount[]
+
+  @@unique([brokerId, name])
+  @@map("broker_servers")
+}
+
+model TradingAccount {
+  id                                String                 @id @default(uuid()) @db.Uuid
+  userId                            String                 @db.Uuid
+  brokerServerId                    String                 @db.Uuid
+  accountNumber                     String
+  accountLabel                      String?
+  status                            TradingAccountStatus   @default(PENDING)
+  verificationStatus                DemoVerificationStatus @default(PENDING)
+  verifiedTradeMode                 String?
+  verifiedAccountMode               String?
+  verifiedCurrency                  String?
+  assignedTerminalAttestationDigest String?
+  independentAttestationDigest      String?
+  verifiedAt                        DateTime?
+  lastAttestedAt                    DateTime?
+  rejectedReasonCode                String?
+  createdAt                         DateTime               @default(now())
+  updatedAt                         DateTime               @updatedAt
+  version                           Int                    @default(1)
+
+  user                   User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  brokerServer           BrokerServer                @relation(fields: [brokerServerId], references: [id], onDelete: Restrict)
+  credential             TradingAccountCredential?
+  deployments            Deployment[]
+  verificationChallenges DemoVerificationChallenge[]
+
+  @@unique([userId, accountNumber])
+  @@index([userId])
+  @@map("trading_accounts")
+}
+
+model DemoVerificationChallenge {
+  id                        String                          @id @default(uuid()) @db.Uuid
+  accountId                 String                          @db.Uuid
+  deploymentId              String                          @db.Uuid
+  terminalInstanceId        String                          @db.Uuid
+  assignedHostId            String                          @db.Uuid
+  requestedBy               String                          @db.Uuid
+  status                    DemoVerificationChallengeStatus @default(PENDING)
+  idempotencyKeyHash        String                          @unique
+  challengeNonce            String                          @unique
+  telemetrySequence         Int?
+  telemetryDigest           String?
+  independentVerifierId     String?                         @db.Uuid
+  independentVerifierHostId String?                         @db.Uuid
+  claimedAt                 DateTime?
+  credentialDisclosedAt     DateTime?
+  requestedAt               DateTime                        @default(now())
+  expiresAt                 DateTime
+  completedAt               DateTime?
+  rejectedReasonCode        String?
+  version                   Int                             @default(1)
+
+  account          TradingAccount    @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  deployment       Deployment        @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  terminalInstance TerminalInstance  @relation(fields: [terminalInstanceId], references: [id], onDelete: Restrict)
+  requester        User              @relation("DemoVerificationRequester", fields: [requestedBy], references: [id], onDelete: Restrict)
+  attestations     DemoAttestation[]
+
+  @@index([accountId, status])
+  @@index([deploymentId, status])
+  @@index([terminalInstanceId, status])
+  @@index([expiresAt, status])
+  @@map("demo_verification_challenges")
+}
+
+model DemoAttestation {
+  id                 String                @id @default(uuid()) @db.Uuid
+  challengeId        String                @db.Uuid
+  sourceType         DemoAttestationSource
+  sourceId           String                @db.Uuid
+  sourceHostId       String                @db.Uuid
+  serverName         String
+  brokerName         String
+  accountLoginDigest String
+  environmentType    String
+  tradeMode          String
+  accountMode        String
+  currency           String
+  capabilityProfile  String
+  connected          Boolean
+  telemetrySequence  Int
+  telemetryDigest    String
+  observedAt         DateTime
+  validUntil         DateTime
+  receivedAt         DateTime              @default(now())
+  payloadDigest      String
+  signature          String
+  createdAt          DateTime              @default(now())
+
+  challenge DemoVerificationChallenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  @@unique([challengeId, sourceType])
+  @@index([sourceHostId, observedAt(sort: Desc)])
+  @@index([payloadDigest])
+  @@map("demo_attestations")
+}
+
+model TradingAccountCredential {
+  id                String   @id @default(uuid()) @db.Uuid
+  tradingAccountId  String   @unique @db.Uuid
+  encryptedPassword String
+  keyVersion        String
+  algorithm         String
+  wrappedDataKey    Bytes
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  version           Int      @default(1)
+
+  tradingAccount TradingAccount                        @relation(fields: [tradingAccountId], references: [id], onDelete: Cascade)
+  accessGrants   TradingAccountCredentialAccessGrant[]
+
+  @@map("trading_account_credentials")
+}
+
+model TradingAccountCredentialAccessGrant {
+  id              String    @id @default(uuid()) @db.Uuid
+  credentialId    String    @db.Uuid
+  terminalAgentId String    @db.Uuid
+  operationId     String    @unique @db.Uuid
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  version         Int       @default(1)
+
+  credential TradingAccountCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+
+  @@index([terminalAgentId])
+  @@index([credentialId])
+  @@map("trading_account_credential_access_grants")
+}
+
+enum EaArtifactStatus {
+  PENDING
+  UPLOADING
+  SCANNING
+  READY
+  QUARANTINED
+  REJECTED
+  DELETED
+}
+
+enum DeploymentStatus {
+  PENDING
+  PROVISIONING
+  RUNNING
+  STOPPED
+  QUARANTINED
+  FAILED
+  TERMINATED
+}
+
+enum TerminalStatus {
+  OFFLINE
+  ONLINE
+  RESTARTING
+}
+
+enum EaRuntimeStatus {
+  STOPPED
+  STARTING
+  RUNNING
+  DISABLED
+}
+
+enum HostStatus {
+  ONLINE
+  OFFLINE
+  DRAINING
+  QUARANTINED
+  RETIRED
+}
+
+enum CommandStatus {
+  CREATED
+  QUEUED
+  CLAIMED
+  EXECUTING
+  OUTCOME_UNKNOWN
+  RECONCILING
+  SUCCEEDED
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+enum ArtifactScanResult {
+  CLEAN
+  MALICIOUS
+  ERROR
+}
+
+enum ChartAnalysisStatus {
+  PENDING
+  ANALYZING
+  COMPLETED
+  FAILED
+  REJECTED
+}
+
+enum ChartSignal {
+  BUY
+  SELL
+  WAIT
+}
+
+model EaArtifact {
+  id                  String           @id @default(uuid()) @db.Uuid
+  userId              String           @db.Uuid
+  displayName         String
+  originalFilename    String
+  storageKey          String           @unique
+  sha256              String?
+  fileSizeBytes       Int?
+  mimeType            String?
+  declarationAccepted Boolean          @default(false)
+  status              EaArtifactStatus @default(PENDING)
+  rejectReason        String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  version             Int              @default(1)
+  deletedAt           DateTime?
+
+  user        User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  versions    EaVersion[]
+  settings    EaSettingsArtifact?
+  deployments Deployment[]
+
+  @@index([userId])
+  @@index([sha256])
+  @@map("ea_artifacts")
+}
+
+model EaVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  eaArtifactId  String   @db.Uuid
+  versionLabel  String
+  storageKey    String   @unique
+  sha256        String
+  fileSizeBytes Int
+  createdAt     DateTime @default(now())
+
+  eaArtifact EaArtifact     @relation(fields: [eaArtifactId], references: [id], onDelete: Cascade)
+  scans      ArtifactScan[]
+
+  @@index([eaArtifactId])
+  @@map("ea_versions")
+}
+
+model EaSettingsArtifact {
+  id            String   @id @default(uuid()) @db.Uuid
+  eaArtifactId  String   @unique @db.Uuid
+  storageKey    String   @unique
+  sha256        String?
+  fileSizeBytes Int?
+  createdAt     DateTime @default(now())
+
+  eaArtifact EaArtifact @relation(fields: [eaArtifactId], references: [id], onDelete: Cascade)
+
+  @@map("ea_settings_artifacts")
+}
+
+model ArtifactScan {
+  id          String              @id @default(uuid()) @db.Uuid
+  eaVersionId String              @db.Uuid
+  scannerName String
+  result      ArtifactScanResult?
+  evidence    Json?
+  scannedAt   DateTime?
+  createdAt   DateTime            @default(now())
+
+  eaVersion EaVersion @relation(fields: [eaVersionId], references: [id], onDelete: Cascade)
+
+  @@index([eaVersionId])
+  @@map("artifact_scans")
+}
+
+model ChartAnalysis {
+  id                    String              @id @default(uuid()) @db.Uuid
+  userId                String              @db.Uuid
+  originalFilename      String
+  storageKey            String              @unique
+  declaredFileSizeBytes Int
+  fileSizeBytes         Int?
+  mimeType              String
+  sha256                String?
+  status                ChartAnalysisStatus @default(PENDING)
+  schemaVersion         String?
+  model                  String?
+  providerResponseId    String?
+  isForexChart          Boolean?
+  instrument            String?
+  timeframe             String?
+  signal                ChartSignal?
+  confidence            Int?
+  summary               String?
+  result                 Json?
+  failureCode            String?
+  analyzedAt            DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  version               Int                 @default(1)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, status])
+  @@index([sha256])
+  @@map("chart_analyses")
+}
+
+model Deployment {
+  id                 String           @id @default(uuid()) @db.Uuid
+  userId             String           @db.Uuid
+  accountId          String           @db.Uuid
+  artifactId         String           @db.Uuid
+  versionId          String?          @db.Uuid
+  setFileName        String?
+  symbol             String           @default("EURUSD")
+  timeframe          String           @default("H1")
+  status             DeploymentStatus @default(PENDING)
+  riskPolicyId       String?          @db.Uuid
+  terminalInstanceId String?          @db.Uuid
+  lastError          String?
+  latestSnapshot     Json?
+  controlPlaneEpoch  Int              @default(0)
+  safetyEpoch        Int              @default(0)
+  terminalStatus     TerminalStatus?
+  eaStatus           EaRuntimeStatus?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  version            Int              @default(1)
+
+  user                       User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  account                    TradingAccount              @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  artifact                   EaArtifact                  @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  terminalInstance           TerminalInstance?           @relation(fields: [terminalInstanceId], references: [id], onDelete: SetNull)
+  commands                   DeploymentCommand[]
+  events                     DeploymentEvent[]
+  accountSnapshots           AccountSnapshot[]
+  positionSnapshots          PositionSnapshot[]
+  orderSnapshots             OrderSnapshot[]
+  dealSnapshots              DealSnapshot[]
+  safetyEvidence             SafetyGuardEvidence[]
+  safetyReconciliations      SafetyReconciliation[]
+  demoVerificationChallenges DemoVerificationChallenge[]
+
+  @@index([userId])
+  @@index([accountId])
+  @@index([artifactId])
+  @@index([terminalInstanceId])
+  @@map("deployments")
+}
+
+model AccountSnapshot {
+  id                 String   @id @default(uuid()) @db.Uuid
+  deploymentId       String   @db.Uuid
+  terminalInstanceId String?  @db.Uuid
+  schemaVersion      String?
+  payloadDigest      String?
+  accountMode        String?
+  currency           String?
+  connected          Boolean  @default(false)
+  tradeAllowed       Boolean  @default(false)
+  automatedTrading   Boolean  @default(false)
+  sequence           Int      @default(1)
+  balance            Decimal? @db.Decimal(20, 6)
+  equity             Decimal? @db.Decimal(20, 6)
+  margin             Decimal? @db.Decimal(20, 6)
+  marginLevel        Decimal? @db.Decimal(20, 6)
+  freeMargin         Decimal? @db.Decimal(20, 6)
+  dailyLoss          Decimal? @db.Decimal(20, 6)
+  dailyProfit        Decimal? @db.Decimal(20, 6)
+  currentDrawdown    Decimal? @db.Decimal(20, 6)
+  totalOpenVolume    Decimal? @db.Decimal(20, 6)
+  positionCount      Int?
+  pendingOrderCount  Int?
+  isDemo             Boolean  @default(true)
+  capturedAt         DateTime
+  receivedAt         DateTime @default(now())
+  createdAt          DateTime @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@unique([deploymentId, sequence])
+  @@index([terminalInstanceId, sequence(sort: Desc)])
+  @@index([payloadDigest])
+  @@index([deploymentId, capturedAt(sort: Desc)])
+  @@map("account_snapshots")
+}
+
+model PositionSnapshot {
+  id           String   @id @default(uuid()) @db.Uuid
+  deploymentId String   @db.Uuid
+  sequence     Int      @default(1)
+  symbol       String
+  volume       Decimal  @db.Decimal(20, 6)
+  priceOpen    Decimal  @db.Decimal(20, 6)
+  priceCurrent Decimal? @db.Decimal(20, 6)
+  profit       Decimal? @db.Decimal(20, 6)
+  swap         Decimal? @db.Decimal(20, 6)
+  type         String
+  comment      String?
+  magic        Int?
+  ticket       String?
+  capturedAt   DateTime
+  createdAt    DateTime @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([deploymentId, capturedAt(sort: Desc)])
+  @@map("position_snapshots")
+}
+
+model OrderSnapshot {
+  id           String    @id @default(uuid()) @db.Uuid
+  deploymentId String    @db.Uuid
+  sequence     Int       @default(1)
+  symbol       String
+  volume       Decimal   @db.Decimal(20, 6)
+  priceOpen    Decimal   @db.Decimal(20, 6)
+  priceCurrent Decimal?  @db.Decimal(20, 6)
+  stopLoss     Decimal?  @db.Decimal(20, 6)
+  takeProfit   Decimal?  @db.Decimal(20, 6)
+  type         String
+  comment      String?
+  magic        Int?
+  ticket       String?
+  expiration   DateTime?
+  capturedAt   DateTime
+  createdAt    DateTime  @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([deploymentId, capturedAt(sort: Desc)])
+  @@map("order_snapshots")
+}
+
+model DealSnapshot {
+  id           String   @id @default(uuid()) @db.Uuid
+  deploymentId String   @db.Uuid
+  sequence     Int      @default(1)
+  symbol       String
+  volume       Decimal  @db.Decimal(20, 6)
+  price        Decimal  @db.Decimal(20, 6)
+  profit       Decimal? @db.Decimal(20, 6)
+  swap         Decimal? @db.Decimal(20, 6)
+  commission   Decimal? @db.Decimal(20, 6)
+  type         String
+  entry        String
+  ticket       String?
+  dealTicket   String?
+  comment      String?
+  magic        Int?
+  capturedAt   DateTime
+  createdAt    DateTime @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([deploymentId, capturedAt(sort: Desc)])
+  @@map("deal_snapshots")
+}
+
+model TerminalHost {
+  id            String     @id @default(uuid()) @db.Uuid
+  hostname      String
+  agentVersion  String
+  agentId       String     @unique
+  signingKeySha String?
+  status        HostStatus @default(OFFLINE)
+  lastSeenAt    DateTime?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  version       Int        @default(1)
+
+  instances             TerminalInstance[]
+  safetyEvidence        SafetyGuardEvidence[]
+  safetyReconciliations SafetyReconciliation[]
+
+  @@index([status])
+  @@map("terminal_hosts")
+}
+
+model TerminalInstance {
+  id                           String         @id @default(uuid()) @db.Uuid
+  hostId                       String         @db.Uuid
+  deploymentId                 String?        @unique @db.Uuid
+  label                        String?
+  status                       TerminalStatus @default(OFFLINE)
+  mt5Port                      Int?
+  dataPath                     String?
+  runtimeManifestDigest        String?
+  runtimeManifestGeneration    Int?
+  lastValidTelemetryAt         DateTime?
+  lastValidTelemetrySequence   Int?
+  lastValidTelemetryDigest     String?
+  lastPassedRiskEvaluationAt   DateTime?
+  lastPassedRiskEvaluationId   String?        @db.Uuid
+  lastPassedRiskSnapshotDigest String?
+  lastPassedRiskPolicyVersion  Int?
+  lastSafetyEvidenceAt         DateTime?
+  lastSafetyEvidenceId         String?        @db.Uuid
+  lastSafetyEvidenceSequence   Int?
+  lastSafetyTelemetryDigest    String?
+  lastSafetyManifestDigest     String?
+  lastSafetyEpoch              Int?
+  lastSafetyEvidenceStatus     String?
+  lastSeenAt                   DateTime?
+  createdAt                    DateTime       @default(now())
+  updatedAt                    DateTime       @updatedAt
+  version                      Int            @default(1)
+
+  host                       TerminalHost                @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  deployments                Deployment[]
+  heartbeats                 TerminalHeartbeat[]
+  commands                   DeploymentCommand[]
+  events                     DeploymentEvent[]
+  safetyEvidence             SafetyGuardEvidence[]
+  safetyReconciliations      SafetyReconciliation[]
+  demoVerificationChallenges DemoVerificationChallenge[]
+
+  @@index([hostId])
+  @@index([runtimeManifestDigest])
+  @@map("terminal_instances")
+}
+
+model SafetyGuardEvidence {
+  id                       String   @id @default(uuid()) @db.Uuid
+  hostId                   String   @db.Uuid
+  terminalInstanceId       String   @db.Uuid
+  deploymentId             String   @db.Uuid
+  runtimeManifestDigest    String
+  safetyEpoch              Int
+  telemetrySequence        Int
+  telemetryDigest          String
+  evidenceSequence         Int
+  guardStatus              String
+  runtimeState             String
+  automatedTradingDisabled Boolean
+  reasonCode               String
+  observedAt               DateTime
+  validUntil               DateTime
+  receivedAt               DateTime @default(now())
+  payloadDigest            String
+  signature                String
+  createdAt                DateTime @default(now())
+
+  host             TerminalHost          @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  terminalInstance TerminalInstance      @relation(fields: [terminalInstanceId], references: [id], onDelete: Restrict)
+  deployment       Deployment            @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  reconciliation   SafetyReconciliation?
+
+  @@unique([deploymentId, evidenceSequence])
+  @@index([terminalInstanceId, observedAt(sort: Desc)])
+  @@index([hostId, observedAt(sort: Desc)])
+  @@index([payloadDigest])
+  @@map("safety_guard_evidence")
+}
+
+enum SafetyReconciliationStatus {
+  PENDING
+  ISSUED
+  COMPLETED
+  EXPIRED
+  REJECTED
+}
+
+model SafetyReconciliation {
+  id                         String                     @id @default(uuid()) @db.Uuid
+  requestedIncidentId        String                     @db.Uuid
+  deploymentId               String                     @db.Uuid
+  terminalInstanceId         String                     @db.Uuid
+  hostId                     String                     @db.Uuid
+  requestedBy                String                     @db.Uuid
+  status                     SafetyReconciliationStatus @default(PENDING)
+  idempotencyKeyHash         String                     @unique
+  runtimeManifestDigest      String
+  safetyEpoch                Int
+  requestedAt                DateTime                   @default(now())
+  requestExpiresAt           DateTime
+  telemetrySequence          Int?
+  telemetryDigest            String?
+  authorizationIssuedAt      DateTime?
+  authorizationExpiresAt     DateTime?
+  authorizationNonce         String?
+  authorizationPayloadDigest String?
+  resultEvidenceId           String?                    @unique @db.Uuid
+  completedAt                DateTime?
+  version                    Int                        @default(1)
+
+  requestedIncident RiskIncident         @relation(fields: [requestedIncidentId], references: [id], onDelete: Restrict)
+  deployment        Deployment           @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  terminalInstance  TerminalInstance     @relation(fields: [terminalInstanceId], references: [id], onDelete: Restrict)
+  host              TerminalHost         @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  requester         User                 @relation("SafetyReconciliationRequester", fields: [requestedBy], references: [id], onDelete: Restrict)
+  resultEvidence    SafetyGuardEvidence? @relation(fields: [resultEvidenceId], references: [id], onDelete: Restrict)
+
+  @@index([deploymentId, status])
+  @@index([terminalInstanceId, status])
+  @@index([requestExpiresAt, status])
+  @@map("safety_reconciliations")
+}
+
+model TerminalHeartbeat {
+  id               String   @id @default(uuid()) @db.Uuid
+  instanceId       String   @db.Uuid
+  status           String
+  connected        Boolean  @default(false)
+  isDemo           Boolean  @default(false)
+  tradeAllowed     Boolean  @default(false)
+  automatedTrading Boolean  @default(false)
+  cpuUsage         Float?
+  memoryUsage      Float?
+  diskUsage        Float?
+  payload          Json?
+  receivedAt       DateTime @default(now())
+
+  terminalInstance TerminalInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@index([instanceId, receivedAt(sort: Desc)])
+  @@map("terminal_heartbeats")
+}
+
+model DeploymentCommand {
+  id                       String        @id @default(uuid()) @db.Uuid
+  deploymentId             String        @db.Uuid
+  terminalInstanceId       String?       @db.Uuid
+  actorType                String?
+  actorUserId              String?       @db.Uuid
+  commandType              String
+  status                   CommandStatus @default(CREATED)
+  payload                  Json?
+  payloadSchemaVersion     Int           @default(1)
+  idempotencyScope         String?
+  idempotencyKeyHash       String?       @unique
+  signature                String?
+  signatureAlgorithm       String?
+  signingKeyId             String?
+  nonce                    String?
+  controlPlaneEpoch        Int           @default(0)
+  safetyEpoch              Int           @default(0)
+  executionFence           Int?
+  brokerEffectIntentDigest String?
+  issuedAt                 DateTime?
+  notBefore                DateTime?
+  expiresAt                DateTime?
+  claimOwnerId             String?
+  claimLeaseExpiresAt      DateTime?
+  claimedAt                DateTime?
+  executingAt              DateTime?
+  outcomeUnknownAt         DateTime?
+  completedAt              DateTime?
+  result                   Json?
+  resultSafe               String?
+  resultDigest             String?
+  errorMessage             String?
+  attemptCount             Int           @default(0)
+  correlationId            String?       @db.Uuid
+  version                  Int           @default(1)
+  createdAt                DateTime      @default(now())
+  updatedAt                DateTime      @updatedAt
+
+  deployment       Deployment        @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  terminalInstance TerminalInstance? @relation(fields: [terminalInstanceId], references: [id], onDelete: SetNull)
+  events           DeploymentEvent[]
+
+  @@index([deploymentId, status])
+  @@index([status, createdAt])
+  @@index([idempotencyScope, idempotencyKeyHash])
+  @@map("deployment_commands")
+}
+
+model DeploymentEvent {
+  id                    String   @id @default(uuid()) @db.Uuid
+  deploymentId          String   @db.Uuid
+  commandId             String?  @db.Uuid
+  terminalInstanceId    String?  @db.Uuid
+  eventType             String
+  sourceType            String?
+  sourceId              String?
+  sequence              Int?
+  occurredAt            DateTime
+  receivedAt            DateTime @default(now())
+  correlationId         String?  @db.Uuid
+  safePayload           Json?
+  payloadDigest         String?
+  signatureVerification String?
+  createdAt             DateTime @default(now())
+
+  deployment       Deployment         @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  command          DeploymentCommand? @relation(fields: [commandId], references: [id], onDelete: SetNull)
+  terminalInstance TerminalInstance?  @relation(fields: [terminalInstanceId], references: [id], onDelete: SetNull)
+
+  @@index([deploymentId, createdAt])
+  @@index([commandId])
+  @@index([terminalInstanceId, sequence])
+  @@map("deployment_events")
+}
+
+model AuditEvent {
+  id                   String         @id @default(uuid()) @db.Uuid
+  occurredAt           DateTime       @default(now())
+  actorType            AuditActorType
+  actorUserId          String?        @db.Uuid
+  actorMachineId       String?
+  action               String
+  targetType           String
+  targetId             String
+  targetOwnerUserId    String?        @db.Uuid
+  outcome              AuditOutcome
+  reasonCode           String?
+  correlationId        String?        @db.Uuid
+  requestId            String?        @db.Uuid
+  sourceIpPrefixOrHash String?
+  deviceId             String?        @db.Uuid
+  authContextSafe      Json?
+  metadataSafe         Json?
+  previousEventHash    String?
+  eventHash            String
+  exportBatchId        String?
+  createdAt            DateTime       @default(now())
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([actorUserId, occurredAt(sort: Desc)])
+  @@index([targetId])
+  @@index([action, occurredAt(sort: Desc)])
+  @@map("audit_events")
+}
+
+enum RiskPolicyStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum RiskSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum RiskIncidentStatus {
+  OPEN
+  ACKNOWLEDGED
+  ESCALATED
+  RESOLVED
+  DISMISSED
+}
+
+enum RiskActionType {
+  WARN
+  PAUSE_DEPLOYMENT
+  DISABLE_AUTOMATED_TRADING
+  CLOSE_POSITION
+  CLOSE_ALL
+  STOP_TERMINAL
+  CANCEL_PENDING_ORDERS
+  QUARANTINE_DEPLOYMENT
+  NOTIFY_USER
+  NOTIFY_ADMIN
+}
+
+enum RiskActionStatus {
+  PENDING
+  EXECUTED
+  SKIPPED
+  FAILED
+}
+
+enum NotificationType {
+  ACCOUNT_ADDED
+  EA_UPLOADED
+  SCAN_PASSED
+  SCAN_FAILED
+  DEPLOYMENT_PROVISIONED
+  EA_STARTED
+  EA_STOPPED
+  TERMINAL_RESTARTED
+  TERMINAL_OFFLINE
+  TERMINAL_RECOVERED
+  POSITION_OPENED
+  POSITION_CLOSED
+  RISK_WARNING
+  RISK_LIMIT_BREACHED
+  AUTOMATED_TRADING_DISABLED
+  CLOSE_ALL_REQUESTED
+  CLOSE_ALL_COMPLETED
+  DEPLOYMENT_QUARANTINED
+  CREDENTIAL_REPLACEMENT_REQUIRED
+}
+
+enum NotificationChannel {
+  IN_APP
+  PUSH
+  EMAIL
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+  SUPPRESSED
+  READ
+}
+
+enum NotificationPriority {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+model RiskPolicy {
+  id                       String           @id @default(uuid()) @db.Uuid
+  deploymentId             String           @unique @db.Uuid
+  currency                 String?
+  maxDailyLoss             Decimal?         @db.Decimal(20, 6)
+  maxAccountDrawdown       Decimal?         @db.Decimal(20, 6)
+  maxTotalOpenVolume       Decimal?         @db.Decimal(20, 6)
+  maxPositionCount         Int?
+  maxPendingOrderCount     Int?
+  maxPendingOrderVolume    Decimal?         @db.Decimal(20, 6)
+  equityFloor              Decimal?         @db.Decimal(20, 6)
+  marginLevelFloor         Decimal?         @db.Decimal(20, 6)
+  allowedSymbols           String[]
+  terminalOfflineThreshold Int              @default(15)
+  evaluationIntervalSec    Int              @default(5)
+  status                   RiskPolicyStatus @default(ACTIVE)
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+  version                  Int              @default(1)
+
+  evaluations RiskEvaluation[]
+  incidents   RiskIncident[]
+
+  @@map("risk_policies")
+}
+
+model RiskEvaluation {
+  id                    String   @id @default(uuid()) @db.Uuid
+  policyId              String   @db.Uuid
+  deploymentId          String   @db.Uuid
+  accountSnapshotId     String?  @db.Uuid
+  snapshotSequence      Int?
+  snapshotPayloadDigest String?
+  policyVersion         Int
+  evidenceKey           String   @unique
+  inputTrusted          Boolean  @default(false)
+  currency              String?
+  evaluatedAt           DateTime @default(now())
+  snapshotAge           Int?
+  dailyLoss             Decimal? @db.Decimal(20, 6)
+  currentDrawdown       Decimal? @db.Decimal(20, 6)
+  totalOpenVolume       Decimal? @db.Decimal(20, 6)
+  positionCount         Int?
+  pendingOrderCount     Int?
+  pendingOrderVolume    Decimal? @db.Decimal(20, 6)
+  equity                Decimal? @db.Decimal(20, 6)
+  marginLevel           Decimal? @db.Decimal(20, 6)
+  balance               Decimal? @db.Decimal(20, 6)
+  isStale               Boolean  @default(false)
+  violations            Json?
+  passed                Boolean
+
+  policy RiskPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([policyId, evaluatedAt(sort: Desc)])
+  @@index([deploymentId, evaluatedAt(sort: Desc)])
+  @@index([accountSnapshotId])
+  @@map("risk_evaluations")
+}
+
+model RiskIncident {
+  id                String             @id @default(uuid()) @db.Uuid
+  policyId          String             @db.Uuid
+  deploymentId      String             @db.Uuid
+  accountSnapshotId String?            @db.Uuid
+  incidentType      String
+  severity          RiskSeverity       @default(HIGH)
+  status            RiskIncidentStatus @default(OPEN)
+  message           String
+  details           Json?
+  acknowledgedAt    DateTime?
+  acknowledgedBy    String?            @db.Uuid
+  resolvedAt        DateTime?
+  resolvedBy        String?            @db.Uuid
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  version           Int                @default(1)
+
+  policy          RiskPolicy             @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  actions         RiskAction[]
+  reconciliations SafetyReconciliation[]
+
+  @@index([policyId, status])
+  @@index([deploymentId, status])
+  @@index([severity, status])
+  @@map("risk_incidents")
+}
+
+model RiskAction {
+  id           String           @id @default(uuid()) @db.Uuid
+  incidentId   String           @db.Uuid
+  actionType   RiskActionType
+  status       RiskActionStatus @default(PENDING)
+  targetId     String?
+  result       Json?
+  executedAt   DateTime?
+  errorMessage String?
+  createdAt    DateTime         @default(now())
+
+  incident RiskIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  @@index([incidentId])
+  @@index([actionType, status])
+  @@map("risk_actions")
+}
+
+model NotificationPreference {
+  id                      String   @id @default(uuid()) @db.Uuid
+  userId                  String   @unique @db.Uuid
+  inAppEnabled            Boolean  @default(true)
+  pushEnabled             Boolean  @default(true)
+  emailEnabled            Boolean  @default(true)
+  quietHoursStart         String?  @db.VarChar(5)
+  quietHoursEnd           String?  @db.VarChar(5)
+  quietHoursEnabled       Boolean  @default(false)
+  highSeverityBypassQuiet Boolean  @default(true)
+  dailyDigestEnabled      Boolean  @default(false)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+  version                 Int      @default(1)
+
+  user            User                         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  typePreferences NotificationTypePreference[]
+
+  @@map("notification_preferences")
+}
+
+model NotificationTypePreference {
+  id               String              @id @default(uuid()) @db.Uuid
+  preferenceId     String              @db.Uuid
+  notificationType NotificationType
+  channel          NotificationChannel
+  enabled          Boolean             @default(true)
+
+  preference NotificationPreference @relation(fields: [preferenceId], references: [id], onDelete: Cascade)
+
+  @@unique([preferenceId, notificationType, channel])
+  @@map("notification_type_preferences")
+}
+
+model Notification {
+  id               String               @id @default(uuid()) @db.Uuid
+  userId           String               @db.Uuid
+  notificationType NotificationType
+  priority         NotificationPriority @default(NORMAL)
+  title            String
+  body             String
+  dedupKey         String?
+  dedupExpiresAt   DateTime?
+  deepLink         String?
+  metadataSafe     Json?
+  createdAt        DateTime             @default(now())
+
+  user       User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([dedupKey], name: "notification_dedup_idx")
+  @@map("notifications")
+}
+
+model NotificationDelivery {
+  id             String                     @id @default(uuid()) @db.Uuid
+  notificationId String                     @db.Uuid
+  channel        NotificationChannel
+  status         NotificationDeliveryStatus @default(PENDING)
+  retryCount     Int                        @default(0)
+  maxRetries     Int                        @default(3)
+  lastError      String?
+  deliveredAt    DateTime?
+  readAt         DateTime?
+  suppressReason String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId])
+  @@index([status, retryCount])
+  @@map("notification_deliveries")
+}

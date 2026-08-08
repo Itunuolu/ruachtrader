@@ -1,3 +1,3 @@
-SIMULATION_CAPABILITY_STATUS = "simulation-not-implemented"
+SIMULATION_CAPABILITY_STATUS = "simulation-test-harness"
 
 __all__ = ["SIMULATION_CAPABILITY_STATUS"]

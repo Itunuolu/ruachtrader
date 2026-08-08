@@ -26,7 +26,7 @@ The shared assumptions A-01 through A-30 in [product-requirements.md](./product-
 - **AR-A-05:** The production key manager supports envelope-encryption operations and signing-key custody without exporting root/wrapping private keys.
 - **AR-A-06:** The MVP allocates at most one active tenant deployment to a Windows host. Hosts have outbound connectivity only to approved RuachTrader endpoints, approved storage endpoints, observability endpoints, OS time/update services, and the immutable broker-server configuration pinned to the assigned deployment.
 - **AR-A-07:** A single regional deployment is adequate for the controlled MVP pilot; multi-region active-active is out of scope.
-- **AR-A-08:** Cloud/provider selection is intentionally unspecified. The design requires capabilities, not vendor-specific services.
+- **AR-A-08:** Cloud/provider selection is intentionally unspecified except for the explicitly approved M7-D Google Gemini Developer API integration. The wider design requires capabilities, not vendor-specific services.
 - **AR-A-09:** Terminal agent connections are outbound only. A long poll, HTTPS claim loop, or outbound WebSocket may carry notifications, but all commands are fetched and verified over authenticated HTTPS semantics.
 - **AR-A-10:** MT5 licensing, unattended operation rights, broker allowlisting, and Windows image licensing are business/legal prerequisites, not solved by software architecture.
 
@@ -43,6 +43,7 @@ C4Context
     System_Ext(push, "Android push provider", "Advisory notification delivery")
     System_Ext(kms, "Key manager / private CA", "Envelope keys, command signing, machine identity")
     System_Ext(scanner, "Malware scanning service", "Scans opaque uploaded artifacts")
+    System_Ext(ai, "Google Gemini Developer API", "Returns schema-constrained chart observations")
     System_Ext(storage, "Private S3-compatible storage", "Tenant-isolated EA/settings objects and integrity-protected exports")
 
     Rel(trader, rt, "Registers, configures, controls, monitors", "TLS + device-bound auth")
@@ -52,6 +53,7 @@ C4Context
     Rel(rt, push, "Sends redacted alerts", "Authenticated provider API")
     Rel(rt, kms, "Wrap/unwrap/sign/verify/cert lifecycle", "Private authenticated API")
     Rel(rt, scanner, "Submits private artifacts and receives scan evidence", "Scoped authenticated access")
+    Rel(rt, ai, "Submits one validated chart image and receives structured output", "Server-side authenticated API; response storage disabled")
     Rel(rt, storage, "Stores and leases private objects", "TLS + scoped identity")
 ```
 
@@ -151,6 +153,7 @@ flowchart LR
 | Broker catalog | Approved immutable broker/server configuration versions and network metadata | Admin changes create a new version; account/deployment pins one exact version; no in-place mutation |
 | Trading account | Credential envelope, global external-account identity, dual-source demo verification | No plaintext persistence/response; independent matching demo proof required; one active tenant claim per broker/server/login |
 | Artifact | Upload intents, metadata, hashes, observed policy evidence, malware evidence, isolated compatibility evidence, leases | Private user isolation; immutable version; no claim that opaque bytes prove EA behavior or symbol/DLL safety |
+| Chart analysis | Private image upload, actual image validation, provider request, structured observation lifecycle | Owner-only; PNG/JPEG bounds; provider storage disabled; no deployment or trading command edge |
 | Deployment | Configuration and state-machine admission | Transactional legal transitions with optimistic state version |
 | Command | Authorization, canonical envelope, signing, fencing, durable intent, result queries | Stable idempotency scope; expiry/target/nonce/epoch/lease checks; uncertain broker outcomes reconcile without blind resubmission |
 | Telemetry | Authenticated heartbeat and account-wide position/order/deal ingestion and reads | Assignment, sequence, schema, stable broker identifiers, account-mode semantics, Decimal, freshness |
@@ -170,6 +173,14 @@ flowchart LR
 - **Audit exporter:** produces integrity-protected append-only exports to object-locked storage without exporting secrets.
 
 Workers may be deployed from the same repository but have separate queues, concurrency limits, database roles, service identities, health checks, and alerts.
+
+M7-D performs chart analysis in the control API under a bounded provider timeout. The API
+reads only the exact owner-scoped object, sends it as an in-request base64 image to the
+Google Gemini Developer API `generateContent` endpoint, requests strict
+`RT-CHART-ANALYSIS-1` output with `store: false`, validates the returned schema, and
+persists only safe structured fields. The key remains server-side. Provider failure leaves
+a retryable `FAILED` record and cannot affect an EA, deployment command, terminal, broker
+account, position, or order.
 
 ## 5. Production deployment view
 

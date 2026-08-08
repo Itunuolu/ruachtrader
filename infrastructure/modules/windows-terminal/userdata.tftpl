@@ -1,0 +1,109 @@
+<powershell>
+# RuachTrader Windows Terminal VM - Provisioning Script
+# Runs once on first boot via EC2 User Data
+
+$ErrorActionPreference = "Stop"
+
+# Configuration
+$apiEndpoint    = "${api_endpoint}"
+$deploymentId   = "${deployment_id}"
+$s3Bucket       = "${s3_bucket}"
+$s3Region       = "${s3_region}"
+$logGroup       = "${log_group}"
+$awsRegion      = "${aws_region}"
+$agentSecretArn = "${agent_token_secret}"
+
+function Write-Log {
+    param([string]$Message)
+    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    "$timestamp [PROVISION] $Message" | Out-File -FilePath "C:\RuachTrader\provision.log" -Append
+}
+
+# 1. Create directories
+New-Item -ItemType Directory -Path "C:\RuachTrader\agent" -Force
+New-Item -ItemType Directory -Path "C:\RuachTrader\logs" -Force
+New-Item -ItemType Directory -Path "C:\Program Files\RuachTrader\MT5" -Force
+
+# 2. Install Python 3.12
+Write-Log "Installing Python 3.12"
+Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.9/python-3.12.9-amd64.exe" -OutFile "C:\RuachTrader\python-installer.exe"
+Start-Process -Wait -FilePath "C:\RuachTrader\python-installer.exe" -ArgumentList "/quiet", "InstallAllUsers=1", "PrependPath=1", "Include_test=0"
+Remove-Item "C:\RuachTrader\python-installer.exe"
+
+# 3. Install CloudWatch agent
+Write-Log "Installing CloudWatch agent"
+Invoke-WebRequest -Uri "https://s3.${aws_region}.amazonaws.com/amazoncloudwatch-agent-${aws_region}/windows/amd64/latest/amazon-cloudwatch-agent.msi" -OutFile "C:\RuachTrader\cw-agent.msi"
+Start-Process -Wait -FilePath "msiexec.exe" -ArgumentList "/i", "C:\RuachTrader\cw-agent.msi", "/quiet"
+
+# Configure CloudWatch agent
+$cwConfig = @{
+    logs = @{
+        logs_collected = @{
+            files = @{
+                collect_list = @(
+                    @{
+                        file_path = "C:\RuachTrader\logs\agent.log"
+                        log_group_name = "${log_group}"
+                        log_stream_name = "{instance_id}-agent"
+                        timestamp_format = "%Y-%m-%d %H:%M:%S"
+                    },
+                    @{
+                        file_path = "C:\Program Files\MetaTrader 5\Logs\*.log"
+                        log_group_name = "${log_group}"
+                        log_stream_name = "{instance_id}-mt5"
+                        timestamp_format = "%Y.%m.%d %H:%M:%S"
+                    }
+                )
+            }
+        }
+    }
+}
+$cwConfig | ConvertTo-Json -Depth 10 | Out-File "C:\ProgramData\Amazon\AmazonCloudWatchAgent\config.json" -Encoding utf8
+& "C:\Program Files\Amazon\AmazonCloudWatchAgent\amazon-cloudwatch-agent-ctl.ps1" -a fetch-config -m ec2 -c file:"C:\ProgramData\Amazon\AmazonCloudWatchAgent\config.json" -s
+
+# 4. Download and install MT5
+Write-Log "Installing MetaTrader 5"
+Invoke-WebRequest -Uri "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe" -OutFile "C:\RuachTrader\mt5setup.exe"
+Start-Process -Wait -FilePath "C:\RuachTrader\mt5setup.exe" -ArgumentList "/auto", "/lang:English"
+
+# 5. Download terminal agent from S3
+Write-Log "Downloading terminal agent"
+Read-S3Object -BucketName "$s3Bucket" -Key "deployments/$deploymentId/agent.zip" -File "C:\RuachTrader\agent\agent.zip"
+Expand-Archive -Path "C:\RuachTrader\agent\agent.zip" -DestinationPath "C:\RuachTrader\agent" -Force
+
+# 6. Install Python dependencies for the agent
+Write-Log "Installing Python dependencies"
+pip install --upgrade pip
+pip install -r "C:\RuachTrader\agent\requirements.txt"
+pip install boto3 awscli
+
+# 7. Retrieve agent credentials from Secrets Manager
+Write-Log "Retrieving agent credentials"
+$agentSecret = Get-SECSecretValue -SecretId "${agentSecretArn}"
+$agentCreds = $agentSecret.SecretString | ConvertFrom-Json
+
+# 8. Write agent configuration
+$agentConfig = @{
+    api_endpoint    = "${api_endpoint}"
+    deployment_id   = "${deployment_id}"
+    agent_token     = $agentCreds.agent_token
+    signing_key     = $agentCreds.signing_key
+    log_file        = "C:\RuachTrader\logs\agent.log"
+    log_level       = "INFO"
+    mt5_path        = "C:\Program Files\MetaTrader 5\terminal64.exe"
+}
+$agentConfig | ConvertTo-Json | Out-File "C:\RuachTrader\agent\config.json" -Encoding utf8
+
+# 9. Register scheduled task for agent
+Write-Log "Registering agent service"
+$action = New-ScheduledTaskAction -Execute "python" -Argument "C:\RuachTrader\agent\main.py"
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName "RuachTraderTerminalAgent" -Action $action -Trigger $trigger -Principal $principal -Force
+
+# 10. Start agent immediately
+Write-Log "Starting terminal agent"
+Start-ScheduledTask -TaskName "RuachTraderTerminalAgent"
+
+Write-Log "Provisioning complete"
+</powershell>

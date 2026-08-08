@@ -2,17 +2,24 @@
   "name": "@ruach/worker",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "main": "dist/src/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "npm run build && node --enable-source-maps --watch dist/src/main.js",
     "start": "node --enable-source-maps dist/src/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && jest --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
+    "test": "npm run build && node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --rootDir . --testEnvironment node --testMatch \"<rootDir>/dist/test/**/*.spec.js\" --runInBand"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1106.0",
     "@ruach/config": "0.1.0",
-    "@ruach/observability": "0.1.0",
+    "@ruach/contracts": "0.1.0",
+    "@ruach/database": "0.1.0",
+    "@ruach/audit": "0.1.0",
+    "@ruach/malware-scanner": "0.1.0",
+    "@ruach/notifications": "0.1.0",
+    "@ruach/risk-monitor": "0.1.0",
     "bullmq": "5.80.10",
     "ioredis": "5.11.1",
     "zod": "4.4.3"

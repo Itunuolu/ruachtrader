@@ -160,8 +160,8 @@ Failure before effect writes a safe local result and signed rejection. Signature
 | Command | Local action | Success evidence |
 | --- | --- | --- |
 | `PROVISION` | Orchestrate isolated instance lifecycle | Full section 5 postconditions |
-| `INSTALL_EA` | Fetch assigned leases, verify hashes, install exact files | Local manifest/ACL/hash match; no EA start |
-| `START_EA` | Verify matching dual demo proof, current epochs/safety/risk, attach EA to chart, enable automation | Expected EA/chart attachment and fresh account-wide telemetry prove running |
+| `INSTALL_EA` | Fetch assigned leases, verify hashes, install exact files, and publish an immutable `RT-HOST-MANIFEST-1` through authenticated host-control | Service-owned manifest digest/generation, ACL/hash match, and automation off; no EA start |
+| `START_EA` | Verify the signed command's service-owned manifest digest/generation, matching dual demo proof, and current epochs/safety/risk before host-control routing | M6 returns the explicit activation-gate rejection; after M7 approval, expected EA/chart attachment and fresh account-wide telemetry prove running |
 | `STOP_EA` | Advance safety epoch, disable/detach EA, cancel every pending order | Automation off, EA not running, fresh zero-pending snapshot; positions explicitly unchanged |
 | `RESTART_TERMINAL` | Disable trading, final snapshot, controlled process restart | Approved process healthy, demo/config re-attested, automation off, `STOPPED` |
 | `DISABLE_AUTOMATED_TRADING` | Advance safety epoch and perform highest-priority disable | MT5/host control confirms automation off; otherwise unconfirmed failure and job stop/quarantine |
@@ -173,6 +173,8 @@ Failure before effect writes a safe local result and signed rejection. Signature
 | `TERMINATE_DEPLOYMENT` | Advance safety epoch, disable/stop EA, cancel pending orders, reconcile exposure, close job, remove profile/volume/identity, revoke leases | Zero unresolved pending orders, destroyed manifest/volume, no process/identity/data, cleanup evidence accepted |
 
 Handlers are postcondition-idempotent where the local/MT5 operation permits. The system makes no exactly-once broker-effect claim: timeout/disconnect after dispatch becomes `OUTCOME_UNKNOWN`/`RECONCILING`, and close/cancel is not resubmitted until evidence establishes non-execution or an explicitly authorized safe policy permits it. Stopping an already safely stopped, zero-pending instance returns the same safe postcondition; starting never creates a second EA/terminal.
+
+The fixed `RT-HOST-4` local IPC contract retains manifest publication and `REFRESH_SAFETY_LEASE`, and adds only `RECONCILE_SAFETY_LATCH` with an exact `RT-SAFETY-RECONCILIATION-1` envelope. Requests remain HMAC-authenticated, expiring, sequenced, deployment-bound, epoch-bound, and digest-bound. Every operation that does not explicitly consume one of those envelopes must carry `runtimeManifest: null`, `safetyLease: null`, and `safetyReconciliationAuthorization: null`; arbitrary paths, executables, shell text, URLs, and configuration remain unrepresentable. Results remain `RT-HOST-RESULT-2` because the host returns the existing separately signed `RT-SAFETY-EVIDENCE-1` envelope without exposing an evidence or reconciliation signing key to the Python agent.
 
 ## 7. Local risk and control fail-safe
 
@@ -218,6 +220,28 @@ The safety guard does not attempt arbitrary pre-trade interception. Snapshots an
 ## 10. Telemetry contract
 
 Agent message envelope includes host/instance/deployment identifiers, stream type, schema version, monotonically increasing sequence, capture time, previous-message digest where configured, payload digest, signing key ID, and signature.
+
+The implemented M7-A snapshot profile is `RT-TELEMETRY-1`. It uses a telemetry-only HMAC key and domain, canonical JSON, a durable per-deployment sequence, a five-second target cadence, and a 15-second API freshness window with five seconds of allowed future clock skew. The API binds an accepted snapshot to the currently assigned terminal and Deriv demo account transactionally. Unsigned legacy snapshots cannot advance trusted health.
+
+M7-B consumes only these bound snapshots. Risk queue messages contain policy/deployment identifiers rather than caller-supplied balances or exposure values. On a breach or monitoring failure, the cloud transaction advances the safety epoch, quarantines the deployment, and creates three signed safety intents: disable automated trading, stop the EA, and cancel pending orders. The terminal command verifier rejects older start/enable epochs; safety-command completion cannot clear cloud quarantine. Independent local stale-monitor containment and safe-state reconciliation remain M7-C release requirements.
+
+M7-C1 implements the independent stale-monitor foundation while runtime activation remains unreachable. The API issues a short `RT-SAFETY-LEASE-1` only after trusted telemetry ingestion and binds it to the current host/terminal/deployment, published manifest, safety epoch, and telemetry digest. The non-admin Python agent only relays the envelope over strict local IPC. The separately supervised host-control process verifies the API signature, manifest, AppLocker preflight, service-owned runtime registry, epoch, and monotonic telemetry sequence, then persists and signs `RT-SAFETY-EVIDENCE-1`. Missing application control, observed automation, process-state mismatch, lease rollback, or expiry cannot produce healthy evidence; a local mismatch or expiry invokes containment and records a latched `CONTAINED`/`UNSAFE` state. On reconnect, a new lease can produce current signed evidence of that latch but cannot clear it.
+
+M7-C2 upgrades the local request contract to `RT-HOST-4` and adds a single explicit `RECONCILE_SAFETY_LATCH` operation. The API issues `RT-SAFETY-RECONCILIATION-1` only after owner/audit, incident, confirmed containment-action, zero-pending-order, current risk, exact telemetry, assignment, manifest, and contained-guard checks. The terminal has no reconciliation signing key. The host owns the consumed-ID journal and accepts the authorization only while it is current, exactly bound, AppLocker-eligible, locally stopped, and already `CONTAINED`. Normal leases still cannot clear containment. Successful evidence completes the cloud transaction in `STOPPED`, advances the safety epoch, and forces fresh evidence before any later activation decision. Dual-demo attestation, release approval, and destructive proof on an approved Windows image remain later release requirements.
+
+M7-C3 implements `RT-DEMO-ATTESTATION-1`. An owner creates a durable two-minute
+challenge for a stopped/quarantined assigned deployment. The API binds the challenge
+to accepted `RT-TELEMETRY-1`; the assigned terminal signs its actual MT5 observation
+with a terminal-only key and authentication domain. A separately launched
+`ruach-independent-demo-verifier` on another Windows host atomically claims the
+challenge under a distinct API token, receives one just-in-time credential package,
+performs an MT5 login without loading or starting the EA, and signs its actual
+observation with a verifier-only key and authentication domain. The login appears in
+evidence only as a purpose-keyed HMAC digest. Exact matching positive Deriv demo,
+hedging-mode evidence sets `VERIFIED_DEMO`; single-source evidence remains
+`VERIFYING`; `REAL`, contest, unknown, common-host, stale, replay, or mismatch evidence
+fails closed. Credential replacement marks proof `STALE`. Runtime activation remains
+blocked by the separate release-evidence gate.
 
 Rules:
 

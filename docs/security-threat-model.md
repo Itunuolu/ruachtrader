@@ -14,6 +14,8 @@ At the time this threat model was authored, the repository contains product/desi
 - Broker login/password material and envelope-encryption metadata.
 - Human access/refresh tokens, password-reset tokens, device keys, staff MFA sessions, agent certificates, command-signing keys, storage-signing authority, and key-encryption keys.
 - User-supplied `.ex5`/`.set` artifacts, object keys, hashes, scan evidence, and temporary access URLs.
+- User-supplied chart images, tenant-scoped chart object keys, structured AI observations,
+  provider credentials, and safe provider response identifiers.
 - Tenant identity and ownership relationships for every account, artifact, deployment, snapshot, command, notification, and audit record.
 - Authority to enable automated trading, start/stop/restart MT5, close a position, close all positions, or terminate a deployment.
 - Deployment/command state, risk policies/incidents, account balance/equity/margin, positions/orders/deals, and telemetry freshness/integrity.
@@ -31,6 +33,8 @@ At the time this threat model was authored, the repository contains product/desi
 5. Keep secrets confidential in storage, transit, memory paths, logs, errors, audit, test artifacts, backups, and operator tooling.
 6. Preserve exact financial values and trustworthy, freshness-aware risk decisions without promising pre-trade interception.
 7. Fail safe when terminal, broker, telemetry, risk evaluation, identity, signing, key, queue, or control-plane integrity is uncertain.
+8. Keep chart images owner-isolated, validate actual image characteristics, constrain AI
+   output, and ensure chart analysis has no path to trading effects.
 8. Make sensitive actions attributable and tamper-evident through immutable audit records without recording secrets.
 
 ## Threat Model, Trust Boundaries, and Assumptions
@@ -161,6 +165,31 @@ The mitigations below are required design controls. They must be validated after
 **Required mitigations:** shared mobile sensitive-action proof; only individual `.ex5` plus optional `.set`; no archives/companions; server-generated tenant keys; exact size/checksum/type constraints; immutable versions; HEAD/hash reconciliation; three separately authenticated exact-hash gates for observable policy facts, malware, and isolated MT5 compatibility; self-contained eligibility excludes Market/account activation, DLL, WebRequest, companions, custom external indicators, and extra files; uncertainty rejects; scoped leases; agent hash verification; private storage; no reverse engineering; OS/process/network containment.
 
 **Residual risk:** all gates passing does not establish benign behavior, absence of future runtime attempts, symbol confinement, or risk safety. An eligible EA may trade any broker-permitted symbol and misuse capabilities available inside MT5. Presigned URL theft risk remains until expiry.
+
+### AI chart image and provider boundary
+
+**Attacker stories:** upload a renamed or oversized image, decompression bomb, malformed
+header, private chart belonging to another tenant, prompt-like text inside the image,
+provider refusal or schema drift, fabricated certainty, provider credential leakage,
+excessive-cost replay, or an attempt to turn a signal into a trade command.
+
+**Required mitigations:** authenticated `TRADER` routes; owner-constrained lookups;
+server-generated tenant object keys and short PUT URLs; declared and actual size, extension,
+MIME signature, dimensions, and pixel-count validation; transactional single admission from
+`PENDING`/`FAILED`; bounded provider timeout; server-only provider credential; response
+storage disabled with Google `generateContent` `store: false`; strict versioned JSON schema
+plus local validation; forced low-confidence `WAIT` for non-chart input; safe error codes;
+rate/cost monitoring; audit without bytes, signed URLs, prompts, raw provider errors, or
+credentials; billing-enabled provider project with approved data terms for private charts;
+and no code dependency from chart results to deployment, command, terminal, broker, order,
+or position services.
+
+**Residual risk:** a valid chart screenshot may contain sensitive annotations, the provider
+may retain sanitized abuse-monitoring metadata under its terms, the provider may be
+unavailable, and model observations may be incomplete or wrong. Unpaid Gemini quota permits
+broader provider use of inputs and outputs and therefore is restricted to non-sensitive
+synthetic testing. UI and API wording must keep results informational, uncertain, demo-only,
+and non-executing.
 
 ### Broker credentials and cryptographic services
 
