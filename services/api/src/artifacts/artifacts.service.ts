@@ -226,16 +226,20 @@ export class ArtifactsService {
       objectData.contentLength !== actualSizeBytes ||
       actualSizeBytes !== artifact.fileSizeBytes
     ) {
-      await this.updateStatus(
-        artifact.id,
-        'REJECTED' as EaArtifactStatus,
+      await this.rejectEx5Artifact(
+        artifact,
+        'SIZE_MISMATCH',
         'Uploaded file size did not match the declared size',
+        correlationId,
+        { declaredSizeBytes: artifact.fileSizeBytes, actualSizeBytes },
       );
       throw new BadRequestException('Uploaded file size does not match the declared size');
     }
 
     if (actualSizeBytes > MAX_EX5_SIZE) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'File too large');
+      await this.rejectEx5Artifact(artifact, 'SIZE_EXCEEDED', 'File too large', correlationId, {
+        actualSizeBytes,
+      });
       throw new BadRequestException('File exceeds maximum size');
     }
 
@@ -243,15 +247,32 @@ export class ArtifactsService {
 
     const contentRejectionReason = getEx5ContentRejectionReason(objectData.body);
     if (contentRejectionReason) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, contentRejectionReason);
+      await this.rejectEx5Artifact(
+        artifact,
+        'CONTENT_REJECTED',
+        contentRejectionReason,
+        correlationId,
+        { sha256, actualSizeBytes },
+      );
       throw new BadRequestException(contentRejectionReason);
     }
 
     const existingDuplicate = await this.prisma.eaArtifact.findFirst({
-      where: { sha256, status: { not: 'DELETED' as EaArtifactStatus }, id: { not: artifactId } },
+      where: {
+        userId,
+        sha256,
+        status: { not: 'DELETED' as EaArtifactStatus },
+        id: { not: artifactId },
+      },
     });
     if (existingDuplicate) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'Duplicate artifact');
+      await this.rejectEx5Artifact(
+        artifact,
+        'DUPLICATE_CONTENT',
+        'Duplicate artifact',
+        correlationId,
+        { sha256 },
+      );
       throw new ConflictException('A file with the same content already exists');
     }
 
@@ -416,6 +437,34 @@ export class ArtifactsService {
     await this.prisma.eaArtifact.update({
       where: { id: artifactId },
       data: { status, ...(rejectReason !== undefined && { rejectReason }) },
+    });
+  }
+
+  /**
+   * Move an artifact to a terminal REJECTED state and audit the decision.
+   * Rejecting an upload is a security-relevant transition, so it must leave a
+   * trail; `reason` is the same operator- and user-facing text persisted on the
+   * artifact and carries no artifact content.
+   */
+  private async rejectEx5Artifact(
+    artifact: { id: string; userId: string },
+    reasonCode: string,
+    reason: string,
+    correlationId: string | undefined,
+    metadataSafe: Record<string, unknown> = {},
+  ): Promise<void> {
+    await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, reason);
+    await this.auditSink.append({
+      action: 'EA_ARTIFACT_VALIDATION_REJECTED',
+      actorType: 'USER',
+      actorUserId: artifact.userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifact.id,
+      targetOwnerUserId: artifact.userId,
+      outcome: 'REJECTED',
+      reasonCode,
+      ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: { reason, ...metadataSafe },
     });
   }
 }

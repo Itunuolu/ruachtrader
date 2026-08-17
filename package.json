@@ -52,6 +52,7 @@
     "build:mobile": "node scripts/run-in.mjs apps/mobile flutter build apk --debug",
     "test": "npm run test:node && npm run test:python && npm run test:mobile",
     "test:node": "npm run test --workspaces --if-present",
+    "test:clamav": "node scripts/clamav-proof.mjs",
     "test:python": "node scripts/run-python.mjs pytest agents",
     "test:mobile": "node scripts/run-in.mjs apps/mobile flutter test",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run db:validate && npm run db:migration:check && npm run build && npm run test && npm run infra:validate",

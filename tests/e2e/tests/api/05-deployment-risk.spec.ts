@@ -1,5 +1,10 @@
 import { test, expect } from '../../helpers/fixtures';
 import { isUuid, waitForCondition } from '../../helpers/api-client';
+import { buildSyntheticEx5 } from '../../helpers/synthetic-ex5';
+
+// Shared across tests: the declared size is derived from the body so the two
+// can never drift apart.
+const syntheticEa = buildSyntheticEx5();
 
 test.describe('Deployment Lifecycle', () => {
   test('9. creates a deployment for a verified artifact', async ({
@@ -57,15 +62,11 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'Deployment Test EA',
       originalFilename: 'deploy-test.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 2048,
+      fileSizeBytes: syntheticEa.length,
     });
     expect(initRes.status()).toBe(201);
     const initBody = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      initBody['uploadUrl'] as string,
-      Buffer.alloc(2048, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(initBody['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${initBody['id']}/verify`);
 
     await waitForCondition(
@@ -121,14 +122,10 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'Start EA',
       originalFilename: 'start.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 1024,
+      fileSizeBytes: syntheticEa.length,
     });
     const init = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      init['uploadUrl'] as string,
-      Buffer.alloc(1024, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(init['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${init['id']}/verify`);
     await waitForCondition(
       async () => {
@@ -176,14 +173,10 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'Stop EA',
       originalFilename: 'stop.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 512,
+      fileSizeBytes: syntheticEa.length,
     });
     const init = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      init['uploadUrl'] as string,
-      Buffer.alloc(512, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(init['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${init['id']}/verify`);
     await waitForCondition(
       async () => {
@@ -232,14 +225,10 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'Term EA',
       originalFilename: 'term.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 256,
+      fileSizeBytes: syntheticEa.length,
     });
     const init = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      init['uploadUrl'] as string,
-      Buffer.alloc(256, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(init['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${init['id']}/verify`);
     await waitForCondition(
       async () => {
@@ -286,14 +275,10 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'List EA',
       originalFilename: 'list.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 128,
+      fileSizeBytes: syntheticEa.length,
     });
     const init = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      init['uploadUrl'] as string,
-      Buffer.alloc(128, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(init['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${init['id']}/verify`);
     await waitForCondition(
       async () => {
@@ -347,14 +332,10 @@ test.describe('Deployment Lifecycle', () => {
       displayName: 'TermCtrl EA',
       originalFilename: 'ctrl.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 64,
+      fileSizeBytes: syntheticEa.length,
     });
     const init = (await initRes.json()) as Record<string, unknown>;
-    await api.s3Put(
-      init['uploadUrl'] as string,
-      Buffer.alloc(64, 0xeb),
-      'application/octet-stream',
-    );
+    await api.s3Put(init['uploadUrl'] as string, syntheticEa, 'application/octet-stream');
     await api.post(`/v1/artifacts/${init['id']}/verify`);
     await waitForCondition(
       async () => {

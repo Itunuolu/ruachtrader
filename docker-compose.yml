@@ -78,8 +78,12 @@ services:
         mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
         mc mb --ignore-existing "local/$$MINIO_BUCKET"
         mc anonymous set none "local/$$MINIO_BUCKET"
-        sed "s/__BUCKET__/$$MINIO_BUCKET/g" /policies/api-policy.json >/tmp/api-policy.json
-        sed "s/__BUCKET__/$$MINIO_BUCKET/g" /policies/worker-policy.json >/tmp/worker-policy.json
+        while IFS= read -r line || [ -n "$$line" ]; do
+          printf '%s\n' "$${line//__BUCKET__/$$MINIO_BUCKET}"
+        done </policies/api-policy.json >/tmp/api-policy.json
+        while IFS= read -r line || [ -n "$$line" ]; do
+          printf '%s\n' "$${line//__BUCKET__/$$MINIO_BUCKET}"
+        done </policies/worker-policy.json >/tmp/worker-policy.json
         mc admin policy info local ruach-api-storage >/dev/null 2>&1 || mc admin policy create local ruach-api-storage /tmp/api-policy.json
         mc admin policy info local ruach-worker-storage >/dev/null 2>&1 || mc admin policy create local ruach-worker-storage /tmp/worker-policy.json
         mc admin user info local "$$S3_API_ACCESS_KEY" >/dev/null 2>&1 || mc admin user add local "$$S3_API_ACCESS_KEY" "$$S3_API_SECRET_KEY"

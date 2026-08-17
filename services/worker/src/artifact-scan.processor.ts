@@ -7,7 +7,12 @@ import { JsonLogger } from '@ruach/observability';
 import { loadWorkerEnvironment } from './environment.js';
 import { getPrismaClient } from '@ruach/database';
 import { PrismaAuditSink } from '@ruach/audit';
-import { ClamAvScanner, MockScanner, type MalwareScanner } from '@ruach/malware-scanner';
+import {
+  ClamAvScanner,
+  MockScanner,
+  type MalwareScanEvidence,
+  type MalwareScanner,
+} from '@ruach/malware-scanner';
 
 async function createScanner(
   env: ReturnType<typeof loadWorkerEnvironment>,
@@ -21,6 +26,64 @@ async function createScanner(
 export function artifactDigestMatches(body: Buffer, expectedSha256: string): boolean {
   const computedSha256 = createHash('sha256').update(body).digest('hex');
   return computedSha256 === expectedSha256.toLowerCase();
+}
+
+/** The columns written to an `artifact_scans` row once a scan reaches a verdict. */
+export interface ArtifactScanRowUpdate {
+  readonly result: 'CLEAN' | 'MALICIOUS' | 'ERROR';
+  readonly scannerName: string;
+  readonly scannedAt: Date;
+  readonly evidence?: Record<string, string>;
+}
+
+/**
+ * Builds the scan row for a completed scan.
+ *
+ * Exported so the payload can be asserted against the generated field enum,
+ * which is the only place a bad column name can be caught. Prisma types
+ * `updateMany` as `<T extends Args>(args: SelectSubset<T, Args>)`, so the
+ * contents of `data` are inferred generically and never excess-property
+ * checked: a field that is not a column compiles cleanly and throws only when
+ * the query runs. A detection used to write `virusName`, which `ArtifactScan`
+ * has no column for, so every malicious verdict aborted its transaction and
+ * left the artifact short of a terminal state — never rejected, never recorded,
+ * retried forever. The mock scanner only ever returns clean, so nothing
+ * exercised it.
+ */
+export function buildScanRowUpdate(
+  evidence: MalwareScanEvidence,
+  scannedAt: Date,
+): ArtifactScanRowUpdate {
+  if (evidence.result === 'clean') {
+    return { result: 'CLEAN', scannerName: evidence.engineVersion, scannedAt };
+  }
+
+  if (evidence.result === 'malicious') {
+    return {
+      result: 'MALICIOUS',
+      scannerName: evidence.engineVersion,
+      scannedAt,
+      // The signature name is scanner evidence, not a column of its own.
+      evidence: { virusName: evidence.virusName ?? 'unknown' },
+    };
+  }
+
+  return {
+    result: 'ERROR',
+    scannerName: evidence.engineVersion ?? 'scan-error',
+    scannedAt,
+    evidence: { reason: 'Scanner did not return a clean or malicious verdict' },
+  };
+}
+
+/** The scan row for content that changed between verification and scanning. */
+export function buildIntegrityMismatchRow(scannedAt: Date): ArtifactScanRowUpdate {
+  return {
+    result: 'ERROR',
+    scannerName: 'integrity-check',
+    scannedAt,
+    evidence: { reason: 'SHA-256 mismatch' },
+  };
 }
 
 async function processArtifactScan(job: {
@@ -68,12 +131,7 @@ async function processArtifactScan(job: {
 
         await tx.artifactScan.updateMany({
           where: { eaVersionId: versionId },
-          data: {
-            result: 'ERROR',
-            scannerName: 'integrity-check',
-            scannedAt: new Date(),
-            evidence: { reason: 'SHA-256 mismatch' },
-          },
+          data: buildIntegrityMismatchRow(new Date()),
         });
         await tx.eaArtifact.update({
           where: { id: version.eaArtifactId },
@@ -111,11 +169,7 @@ async function processArtifactScan(job: {
 
         await tx.artifactScan.updateMany({
           where: { eaVersionId: versionId },
-          data: {
-            result: 'CLEAN',
-            scannerName: evidence.engineVersion,
-            scannedAt: new Date(),
-          },
+          data: buildScanRowUpdate(evidence, new Date()),
         });
 
         if (version.eaArtifact.status === 'SCANNING') {
@@ -149,12 +203,7 @@ async function processArtifactScan(job: {
 
         await tx.artifactScan.updateMany({
           where: { eaVersionId: versionId },
-          data: {
-            result: 'MALICIOUS',
-            scannerName: evidence.engineVersion,
-            scannedAt: new Date(),
-            virusName: evidence.virusName ?? null,
-          },
+          data: buildScanRowUpdate(evidence, new Date()),
         });
 
         await tx.eaArtifact.update({
@@ -177,6 +226,44 @@ async function processArtifactScan(job: {
         virusName: evidence.virusName,
       });
     } else {
+      // Scan could not be completed (scanner error/timeout/unavailable).
+      // Fail closed: never leave the artifact stuck in SCANNING and never let
+      // it fall through to READY. Move it to a terminal REJECTED state with a
+      // clear reason so the UI can surface it and the user can retry by
+      // re-uploading. (A future improvement could retry transient errors a few
+      // times before this terminal rejection.)
+      await prisma.$transaction(async (tx) => {
+        const version = await tx.eaVersion.findUnique({
+          where: { id: versionId },
+          include: { eaArtifact: true },
+        });
+        if (!version) return;
+
+        await tx.artifactScan.updateMany({
+          where: { eaVersionId: versionId },
+          data: buildScanRowUpdate(evidence, new Date()),
+        });
+
+        if (version.eaArtifact.status === 'SCANNING') {
+          await tx.eaArtifact.update({
+            where: { id: version.eaArtifactId },
+            data: {
+              status: 'REJECTED',
+              rejectReason: 'Security scan could not be completed',
+            },
+          });
+        }
+      });
+
+      await auditSink.append({
+        action: 'EA_ARTIFACT_SCAN_ERROR',
+        actorType: 'SYSTEM',
+        targetType: 'EA_VERSION',
+        targetId: versionId,
+        outcome: 'FAILED',
+        metadataSafe: { engine: evidence.engineVersion ?? 'unknown' },
+      });
+
       logger.warn('scan_error', { eaVersionId: versionId });
     }
   } finally {

@@ -3,6 +3,7 @@ import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import'
 import type { Queue } from 'bullmq';
 import { ArtifactsService } from '../src/artifacts/artifacts.service';
 import type { StorageService } from '../src/artifacts/storage.service';
+import { buildSyntheticEx5, buildSyntheticEx5WithModuleReference } from './helpers/synthetic-ex5';
 
 function harness(body: Buffer, owner = 'user-1') {
   const prisma = {
@@ -63,5 +64,131 @@ describe('settings artifact finalization', () => {
 
     await expect(service.verifySettings('user-1', 'artifact-1')).rejects.toThrow();
     expect(storage.getObject).not.toHaveBeenCalled();
+  });
+});
+
+function ex5Harness(body: Buffer, owner = 'user-1', sameUserDuplicate = false) {
+  const artifact = {
+    id: 'artifact-1',
+    userId: owner,
+    status: 'PENDING',
+    storageKey: `users/${owner}/artifacts/ea.ex5`,
+    fileSizeBytes: body.length,
+    versions: [],
+  };
+  const prisma = {
+    eaArtifact: {
+      findUnique: jest.fn().mockResolvedValue(artifact),
+      findFirst: jest
+        .fn()
+        .mockResolvedValue(
+          sameUserDuplicate ? { id: 'artifact-2', userId: owner, sha256: 'known-sha' } : null,
+        ),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    eaVersion: { create: jest.fn().mockResolvedValue({ id: 'version-1' }) },
+    artifactScan: { create: jest.fn().mockResolvedValue({}) },
+    $transaction: jest.fn().mockImplementation((fn) => fn(prisma)),
+  } as unknown as PrismaClient;
+  const audit = { append: jest.fn().mockResolvedValue('audit-1') } as AuditSink;
+  const storage = {
+    getObject: jest.fn().mockResolvedValue({ body, contentLength: body.length }),
+    copyObject: jest.fn().mockResolvedValue(undefined),
+  } as unknown as StorageService;
+  const scanQueue = { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue;
+  const service = new ArtifactsService(prisma, audit, scanQueue, storage);
+  return { prisma, audit, storage, scanQueue, service };
+}
+
+describe('EA artifact deduplication boundary', () => {
+  it('rejects an identical artifact already owned by the same user', async () => {
+    const body = buildSyntheticEx5();
+    const { prisma, storage, scanQueue, service } = ex5Harness(body, 'user-1', true);
+
+    await expect(service.verifyEx5('user-1', 'artifact-1')).rejects.toThrow(
+      'A file with the same content already exists',
+    );
+    expect(storage.copyObject).not.toHaveBeenCalled();
+    expect(scanQueue.add).not.toHaveBeenCalled();
+    expect(prisma.eaArtifact.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'REJECTED' }) }),
+    );
+  });
+
+  it('scopes the duplicate lookup to the requesting user', async () => {
+    const body = buildSyntheticEx5();
+    const { prisma, service } = ex5Harness(body, 'user-1');
+
+    await service.verifyEx5('user-1', 'artifact-1');
+
+    expect(prisma.eaArtifact.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: 'user-1' }),
+      }),
+    );
+  });
+
+  it('admits identical content when the prior artifact belongs to a different user', async () => {
+    const body = buildSyntheticEx5();
+    const { storage, scanQueue, service } = ex5Harness(body, 'user-1');
+
+    const result = await service.verifyEx5('user-1', 'artifact-1');
+
+    expect(result.status).toBe('SCANNING');
+    expect(result.sha256).toMatch(/^[0-9a-f]{64}$/u);
+    expect(storage.copyObject).toHaveBeenCalled();
+    expect(scanQueue.add).toHaveBeenCalled();
+    expect((scanQueue.add as jest.Mock).mock.calls[0][0]).toBe('scan');
+  });
+});
+
+describe('EA artifact content admission', () => {
+  it('rejects a DLL-importing artifact before it reaches malware scanning', async () => {
+    const body = buildSyntheticEx5WithModuleReference('kernel32.dll');
+    const { prisma, audit, storage, scanQueue, service } = ex5Harness(body, 'user-1');
+
+    await expect(service.verifyEx5('user-1', 'artifact-1')).rejects.toThrow(
+      'EAs that import DLLs are not accepted',
+    );
+
+    expect(prisma.eaArtifact.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'REJECTED',
+          rejectReason: 'EAs that import DLLs are not accepted',
+        }),
+      }),
+    );
+    expect(storage.copyObject).not.toHaveBeenCalled();
+    expect(scanQueue.add).not.toHaveBeenCalled();
+    expect(prisma.eaVersion.create).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'EA_ARTIFACT_VALIDATION_REJECTED',
+        outcome: 'REJECTED',
+        reasonCode: 'CONTENT_REJECTED',
+        targetOwnerUserId: 'user-1',
+      }),
+    );
+  });
+
+  it('rejects filler bytes that carry no compiled structure', async () => {
+    const { scanQueue, service } = ex5Harness(Buffer.alloc(2_048, 0xeb), 'user-1');
+
+    await expect(service.verifyEx5('user-1', 'artifact-1')).rejects.toThrow(
+      'File is not a compiled MetaTrader 5 program',
+    );
+    expect(scanQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('audits a rejection without recording artifact content', async () => {
+    const body = buildSyntheticEx5WithModuleReference('kernel32.dll');
+    const { audit, service } = ex5Harness(body, 'user-1');
+
+    await expect(service.verifyEx5('user-1', 'artifact-1')).rejects.toThrow();
+
+    const auditedCalls = JSON.stringify((audit.append as jest.Mock).mock.calls);
+    expect(auditedCalls).not.toContain(body.toString('base64'));
+    expect(auditedCalls).not.toContain('kernel32');
   });
 });
