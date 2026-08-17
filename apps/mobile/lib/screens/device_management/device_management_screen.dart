@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/devices_provider.dart';
 
@@ -73,8 +74,11 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
                                   style: RuachTypography.titleMedium(isDark),
                                 ),
                                 Text(
-                                  '${d['platform'] ?? ''} · Last seen: ${d['lastSeen'] != null ? _formatTime(DateTime.parse(d['lastSeen']!)) : 'never'}',
+                                  '${d['platform'] ?? ''} · Last seen: '
+                                  '${d['lastSeen'] != null ? formatRelativeTime(DateTime.parse(d['lastSeen']!)) : 'never'}',
                                   style: RuachTypography.bodySmall(isDark),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ],
                             ),
@@ -106,13 +110,5 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
               ],
             ),
     );
-  }
-
-  String _formatTime(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    if (diff.inDays < 7) return '${diff.inDays}d ago';
-    return '${dt.day}/${dt.month}/${dt.year}';
   }
 }

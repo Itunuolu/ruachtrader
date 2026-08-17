@@ -66,13 +66,17 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
             ],
           ),
           const SizedBox(height: RuachSpacing.sm),
-          Row(
+          // Wrapped, not a Row: 'Terminal: online' and 'EA: running' together
+          // need 407dp of the 328dp available and overflowed by 79px even at the
+          // default font. They drop onto separate lines instead.
+          Wrap(
+            spacing: RuachSpacing.sm,
+            runSpacing: RuachSpacing.sm,
             children: [
               RuachStatusBadge(
                 label: 'Terminal: ${d.terminalStatus ?? 'unknown'}',
                 status: isOnline ? RuachStatus.success : RuachStatus.error,
               ),
-              const SizedBox(width: RuachSpacing.sm),
               RuachStatusBadge(
                 label: 'EA: ${d.eaStatus ?? d.status}',
                 status: isRunning ? RuachStatus.success : RuachStatus.neutral,
@@ -84,15 +88,21 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _row('Account', d.accountLabel, isDark),
-                _row('EA', d.artifactName, isDark),
-                _row('Version', d.versionLabel ?? 'latest', isDark),
-                _row('Symbol', d.symbol, isDark),
-                _row('Timeframe', d.timeframe, isDark),
+                RuachDetailRow(label: 'Account', value: d.accountLabel),
+                RuachDetailRow(label: 'EA', value: d.artifactName),
+                RuachDetailRow(
+                  label: 'Version',
+                  value: d.versionLabel ?? 'latest',
+                ),
+                RuachDetailRow(label: 'Symbol', value: d.symbol),
+                RuachDetailRow(label: 'Timeframe', value: d.timeframe),
                 if (d.riskPolicyName != null)
-                  _row('Risk Policy', d.riskPolicyName!, isDark),
+                  RuachDetailRow(
+                    label: 'Risk Policy',
+                    value: d.riskPolicyName!,
+                  ),
                 if (d.setFileName != null)
-                  _row('.set File', d.setFileName!, isDark),
+                  RuachDetailRow(label: '.set File', value: d.setFileName!),
               ],
             ),
           ),
@@ -288,15 +298,4 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
       ),
     );
   }
-
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xxs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/wizard_provider.dart';
 import '../../providers/accounts_provider.dart';
@@ -88,78 +89,93 @@ class _DeploymentWizardScreenState extends State<DeploymentWizardScreen> {
     );
   }
 
-  Widget _stepIndicator(int current, bool isDark) => Container(
-    padding: const EdgeInsets.symmetric(
-      horizontal: RuachSpacing.lg,
-      vertical: RuachSpacing.md,
-    ),
-    child: Row(
-      children: List.generate(_steps.length, (i) {
-        final isActive = i == current;
-        final isDone = i < current;
-        return Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isDone
+  /// The wizard's progress header: a numbered dot per step, plus one legible
+  /// label for the step you are on.
+  ///
+  /// Each step used to carry its own 9px caption. Seven of them shared the
+  /// 328dp of usable width on a 360dp screen — 47dp apiece — so "Timeframe"
+  /// and "Risk Policy" ran into their neighbours, and at a large system font
+  /// the whole row became unreadable. The dots still show progress at a
+  /// glance; the name of the current step is now large enough to read.
+  Widget _stepIndicator(int current, bool isDark) {
+    final step = current.clamp(0, _steps.length - 1);
+    final accent = isDark ? RuachColors.warmGold : RuachColors.midnightBlue;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: RuachSpacing.lg,
+        vertical: RuachSpacing.md,
+      ),
+      child: Column(
+        children: [
+          Semantics(
+            label: 'Step ${step + 1} of ${_steps.length}: ${_steps[step]}',
+            child: ExcludeSemantics(
+              child: Row(
+                children: List.generate(_steps.length, (i) {
+                  final isActive = i == step;
+                  final isDone = i < step;
+                  final ringColor = isDone
                       ? RuachColors.success
                       : (isActive
-                            ? (isDark
-                                  ? RuachColors.warmGold
-                                  : RuachColors.midnightBlue)
-                            : Colors.transparent),
-                  border: Border.all(
-                    color: isDone
-                        ? RuachColors.success
-                        : (isActive
-                              ? (isDark
-                                    ? RuachColors.warmGold
-                                    : RuachColors.midnightBlue)
-                              : (isDark
-                                    ? RuachColors.borderDark
-                                    : RuachColors.borderLight)),
-                  ),
-                ),
-                child: isDone
-                    ? const Icon(Icons.check, size: 14, color: Colors.white)
-                    : Text(
-                        '${i + 1}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isActive
-                              ? Colors.white
-                              : (isDark
-                                    ? RuachColors.textSecondaryDark
-                                    : RuachColors.textSecondaryLight),
+                            ? accent
+                            : (isDark
+                                  ? RuachColors.borderDark
+                                  : RuachColors.borderLight));
+                  return Expanded(
+                    child: Center(
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isDone
+                              ? RuachColors.success
+                              : (isActive ? accent : Colors.transparent),
+                          border: Border.all(color: ringColor),
                         ),
+                        child: isDone
+                            ? const Icon(
+                                Icons.check,
+                                size: 14,
+                                color: Colors.white,
+                              )
+                            // Scaled down rather than allowed to overflow the
+                            // circle at a large system font.
+                            : FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '${i + 1}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: isActive
+                                        ? Colors.white
+                                        : (isDark
+                                              ? RuachColors.textSecondaryDark
+                                              : RuachColors.textSecondaryLight),
+                                  ),
+                                ),
+                              ),
                       ),
+                    ),
+                  );
+                }),
               ),
-              const SizedBox(height: 2),
-              Text(
-                _steps[i],
-                style: TextStyle(
-                  fontSize: 9,
-                  color: isActive
-                      ? (isDark
-                            ? RuachColors.warmGold
-                            : RuachColors.midnightBlue)
-                      : (isDark
-                            ? RuachColors.textSecondaryDark
-                            : RuachColors.textSecondaryLight),
-                ),
-              ),
-            ],
+            ),
           ),
-        );
-      }),
-    ),
-  );
+          const SizedBox(height: RuachSpacing.sm),
+          Text(
+            'Step ${step + 1} of ${_steps.length} · ${_steps[step]}',
+            style: RuachTypography.bodySmall(isDark).copyWith(color: accent),
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _bottomNav(WizardProvider wizard, bool isDark) => Container(
     padding: const EdgeInsets.all(RuachSpacing.lg),
@@ -329,12 +345,13 @@ class _SelectEaStep extends StatelessWidget {
                               style: RuachTypography.titleMedium(isDark),
                             ),
                             Text(
-                              '${a.versions.length} version(s)',
+                              countLabel(a.versions.length, 'version'),
                               style: RuachTypography.bodySmall(isDark),
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: RuachSpacing.sm),
                       RuachStatusBadge(
                         label: 'Clean',
                         status: RuachStatus.success,
@@ -679,19 +696,22 @@ class _ReviewStep extends StatelessWidget {
                 style: RuachTypography.bodyLarge(isDark),
               ),
               const Divider(height: RuachSpacing.xl),
-              _row('Symbol', wizard.selectedSymbol, isDark),
-              _row('Timeframe', wizard.selectedTimeframe, isDark),
+              RuachDetailRow(label: 'Symbol', value: wizard.selectedSymbol),
+              RuachDetailRow(
+                label: 'Timeframe',
+                value: wizard.selectedTimeframe,
+              ),
               if (wizard.selectedRiskPolicyId != null)
-                _row(
-                  'Risk Policy',
-                  context
+                RuachDetailRow(
+                  label: 'Risk Policy',
+                  value:
+                      context
                           .read<NotificationsProvider>()
                           .riskPolicies
                           .where((p) => p.id == wizard.selectedRiskPolicyId)
                           .firstOrNull
                           ?.name ??
                       '',
-                  isDark,
                 ),
             ],
           ),
@@ -699,15 +719,4 @@ class _ReviewStep extends StatelessWidget {
       ],
     );
   }
-
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xxs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
 }

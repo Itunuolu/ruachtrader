@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/file_size.dart';
 import '../../design_system.dart';
 import '../../providers/artifacts_provider.dart';
 
@@ -22,7 +23,12 @@ class ScanStatusScreen extends StatelessWidget {
 
     final s = art.scanStatus;
     final isClean = s == 'clean';
-    final isMalicious = s == 'malicious';
+    // A rejected artifact (malicious verdict, integrity failure, or a scan that
+    // could not be completed) is delivered as 'rejected'; 'malicious' is kept
+    // for backward compatibility with the QUARANTINED mapping. Both are a
+    // terminal failure state — without handling 'rejected' the screen fell
+    // through to the perpetual "Scanning..." hourglass.
+    final isRejected = s == 'rejected' || s == 'malicious';
     final isScanning = s == 'scanning' || s == 'pending';
     final isDeleted = s == 'deleted';
 
@@ -33,62 +39,81 @@ class ScanStatusScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: RuachSpacing.xxl),
-            Icon(
-              isClean
-                  ? Icons.check_circle
-                  : (isMalicious
-                        ? Icons.error
-                        : (isDeleted ? Icons.delete : Icons.hourglass_empty)),
-              size: 64,
-              color: isClean
-                  ? RuachColors.success
-                  : (isMalicious
-                        ? RuachColors.error
-                        : (isDark
-                              ? RuachColors.warmGold
-                              : RuachColors.midnightBlue)),
-            ),
-            const SizedBox(height: RuachSpacing.lg),
-            Text(
-              isClean
-                  ? 'Scan Passed'
-                  : (isMalicious
-                        ? 'Threat Detected'
-                        : (isDeleted ? 'File Deleted' : 'Scanning...')),
-              style: RuachTypography.headlineLarge(isDark),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: RuachSpacing.sm),
-            Text(
-              isMalicious
-                  ? (art.scanResult ?? 'File was rejected by security scan')
-                  : (isScanning ? 'File is being analyzed for threats' : ''),
-              style: RuachTypography.bodyMedium(isDark),
-              textAlign: TextAlign.center,
-            ),
-            if (art.scanError != null) ...[
-              const SizedBox(height: RuachSpacing.md),
-              RuachWarningBanner(
-                severity: RuachBannerSeverity.error,
-                message: art.scanError!,
+            // The verdict scrolls, the action stays put. This column had no
+            // scroll view at all, so at a large system font the detail card ran
+            // off the bottom of the screen with no way to reach it.
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: RuachSpacing.xxl),
+                    Icon(
+                      isClean
+                          ? Icons.check_circle
+                          : (isRejected
+                                ? Icons.error
+                                : (isDeleted
+                                      ? Icons.delete
+                                      : Icons.hourglass_empty)),
+                      size: 64,
+                      color: isClean
+                          ? RuachColors.success
+                          : (isRejected
+                                ? RuachColors.error
+                                : (isDark
+                                      ? RuachColors.warmGold
+                                      : RuachColors.midnightBlue)),
+                    ),
+                    const SizedBox(height: RuachSpacing.lg),
+                    Text(
+                      isClean
+                          ? 'Scan Passed'
+                          : (isRejected
+                                ? 'File Rejected'
+                                : (isDeleted ? 'File Deleted' : 'Scanning...')),
+                      style: RuachTypography.headlineLarge(isDark),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: RuachSpacing.sm),
+                    Text(
+                      isRejected
+                          ? (art.scanResult ??
+                                'This file was rejected by the security scan.')
+                          : (isScanning
+                                ? 'File is being analyzed for threats'
+                                : ''),
+                      style: RuachTypography.bodyMedium(isDark),
+                      textAlign: TextAlign.center,
+                    ),
+                    if (art.scanError != null) ...[
+                      const SizedBox(height: RuachSpacing.md),
+                      RuachWarningBanner(
+                        severity: RuachBannerSeverity.error,
+                        message: art.scanError!,
+                      ),
+                    ],
+                    const SizedBox(height: RuachSpacing.xxl),
+                    RuachCard(
+                      child: Column(
+                        children: [
+                          RuachDetailRow(label: 'File', value: art.fileName),
+                          RuachDetailRow(
+                            label: 'Size',
+                            value: formatArtifactFileSize(art.fileSize),
+                          ),
+                          RuachDetailRow(
+                            label: 'Status',
+                            value: s.toUpperCase(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: RuachSpacing.xl),
+                  ],
+                ),
               ),
-            ],
-            const SizedBox(height: RuachSpacing.xxl),
-            RuachCard(
-              child: Column(
-                children: [
-                  _row('File', art.fileName, isDark),
-                  _row(
-                    'Size',
-                    '${(art.fileSize / 1024).toStringAsFixed(0)} KB',
-                    isDark,
-                  ),
-                  _row('Status', s.toUpperCase(), isDark),
-                ],
-              ),
             ),
-            const Spacer(),
             if (isClean)
               RuachPrimaryButton(
                 label: 'Deploy EA',
@@ -98,15 +123,15 @@ class ScanStatusScreen extends StatelessWidget {
                   arguments: {'artifactId': artifactId},
                 ),
               ),
-            if (isMalicious)
+            if (isRejected)
               RuachDestructiveButton(
                 label: 'Delete File',
                 onPressed: () async {
                   final confirmed = await showRuachConfirmation(
                     context: context,
-                    title: 'Delete Infected File',
+                    title: 'Delete Rejected File',
                     message:
-                        'This file is flagged as a potential threat. Delete it?',
+                        'This file was rejected by the security scan and cannot be deployed. Delete it?',
                     confirmLabel: 'Delete',
                     destructive: true,
                   );
@@ -128,15 +153,4 @@ class ScanStatusScreen extends StatelessWidget {
       ),
     );
   }
-
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
 }

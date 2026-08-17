@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/notifications_provider.dart';
 
@@ -94,7 +95,7 @@ class _RiskIncidentsScreenState extends State<RiskIncidentsScreen> {
                           ],
                           const SizedBox(height: RuachSpacing.sm),
                           Text(
-                            _formatTime(inc.createdAt),
+                            formatRelativeTime(inc.createdAt),
                             style: RuachTypography.bodySmall(isDark).copyWith(
                               color: isDark
                                   ? RuachColors.textSecondaryDark
@@ -128,12 +129,5 @@ class _RiskIncidentsScreenState extends State<RiskIncidentsScreen> {
           size: 24,
         );
     }
-  }
-
-  String _formatTime(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
   }
 }

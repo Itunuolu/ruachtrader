@@ -154,6 +154,104 @@ void main() {
     expect(artifacts.single.versions.single.id, isEmpty);
   });
 
+  test('distinguishes rejected from quarantined artifact status', () async {
+    final httpClient = MockClient((request) async {
+      return http.Response(
+        jsonEncode([
+          {
+            'id': 'artifact-1',
+            'displayName': 'Rejected',
+            'status': 'REJECTED',
+            'fileSizeBytes': 1,
+            'createdAt': '2026-07-28T15:09:03.662Z',
+            'versions': [],
+          },
+          {
+            'id': 'artifact-2',
+            'displayName': 'Quarantined',
+            'status': 'QUARANTINED',
+            'fileSizeBytes': 1,
+            'createdAt': '2026-07-28T15:09:03.662Z',
+            'versions': [],
+          },
+        ]),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final service = RealApiService(
+      client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+      storage: SecureStorageService(),
+    );
+
+    final artifacts = await service.getArtifacts();
+
+    expect(artifacts, hasLength(2));
+    expect(artifacts[0].scanStatus, 'rejected');
+    expect(artifacts[1].scanStatus, 'malicious');
+  });
+
+  test('optional settings upload remains bound to the pending EA', () async {
+    final requestedPaths = <String>[];
+    final httpClient = MockClient((request) async {
+      requestedPaths.add(request.url.path);
+      switch (request.url.path) {
+        case '/v1/artifacts/uploads':
+          return http.Response(
+            jsonEncode({
+              'id': 'artifact-1',
+              'uploadUrl': 'http://storage.test/ea',
+              'storageKey': 'users/user-1/artifacts/ea.ex5',
+            }),
+            201,
+          );
+        case '/v1/artifacts/artifact-1/settings':
+          expect(
+            jsonDecode(request.body),
+            containsPair('originalFilename', 'conservative.set'),
+          );
+          return http.Response(
+            jsonEncode({
+              'id': 'settings-1',
+              'uploadUrl': 'http://storage.test/settings',
+              'storageKey': 'users/user-1/artifacts/settings.set',
+            }),
+            201,
+          );
+        case '/v1/artifacts/artifact-1/settings/verify':
+          expect(
+            jsonDecode(request.body),
+            containsPair('storageKey', 'users/user-1/artifacts/settings.set'),
+          );
+          return http.Response(jsonEncode({'id': 'settings-1'}), 200);
+        default:
+          return http.Response('', 404);
+      }
+    });
+    final service = RealApiService(
+      client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+      storage: SecureStorageService(),
+    );
+
+    await service.getPresignedUploadUrl(fileName: 'strategy.ex5', fileSize: 32);
+    final settingsUrl = await service.getPresignedSettingsUploadUrl(
+      fileName: 'conservative.set',
+      fileSize: 27,
+    );
+    await service.confirmSettingsUpload(
+      fileName: 'conservative.set',
+      fileSize: 27,
+      storageKey: '',
+    );
+
+    expect(settingsUrl, 'http://storage.test/settings');
+    expect(requestedPaths, [
+      '/v1/artifacts/uploads',
+      '/v1/artifacts/artifact-1/settings',
+      '/v1/artifacts/artifact-1/settings/verify',
+    ]);
+  });
+
   test('registration establishes a pending authenticated session', () async {
     final requestedPaths = <String>[];
     final httpClient = MockClient((request) async {

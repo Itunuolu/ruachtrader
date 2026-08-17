@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/file_size.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/accounts_provider.dart';
 import '../../providers/artifacts_provider.dart';
@@ -21,7 +23,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     _DashboardTab(),
     _AccountsTab(),
     _EaLibraryTab(),
-    _PerformanceTab(),
+    _ScannerTab(),
     _SettingsTab(),
   ];
 
@@ -81,94 +83,86 @@ class _DashboardTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: RuachSpacing.lg),
-          Wrap(
-            spacing: RuachSpacing.sm,
-            runSpacing: RuachSpacing.sm,
-            children: [
-              SizedBox(
-                width: 170,
-                child: RuachMetricCard(
+          // A fixed 170dp card needs 348dp for two across, 20dp more than a
+          // 360dp phone leaves after screen padding, so the intended 2x2 grid
+          // collapsed to one column with a 158dp dead gutter beside it. Sizing
+          // the cards from the real constraints fits two on a phone and up to
+          // four on a tablet.
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const minCardWidth = 150.0;
+              final columns =
+                  (constraints.maxWidth / (minCardWidth + RuachSpacing.sm))
+                      .floor()
+                      .clamp(2, 4);
+              final cardWidth =
+                  (constraints.maxWidth - RuachSpacing.sm * (columns - 1)) /
+                  columns;
+              final cards = <RuachMetricCard>[
+                RuachMetricCard(
                   label: 'Total Balance',
                   value: data.totalBalance ?? '—',
-                  prefix: '\$',
+                  // A currency symbol on the em-dash placeholder reads as a
+                  // broken value rather than an absent one.
+                  prefix: data.totalBalance == null ? null : '\$',
                 ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachMetricCard(
+                RuachMetricCard(
                   label: 'Total Equity',
                   value: data.totalEquity ?? '—',
-                  prefix: '\$',
+                  prefix: data.totalEquity == null ? null : '\$',
                 ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachMetricCard(
+                RuachMetricCard(
                   label: 'Daily P/L',
                   value: data.totalDailyPnl ?? '—',
-                  valueColor: (data.totalDailyPnl ?? '').startsWith('+')
-                      ? RuachColors.success
-                      : RuachColors.error,
+                  valueColor: _pnlColor(data.totalDailyPnl),
                 ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachMetricCard(
+                RuachMetricCard(
                   label: 'Drawdown',
                   value: data.totalDrawdown ?? '—',
-                  suffix: '%',
+                  suffix: data.totalDrawdown == null ? null : '%',
                 ),
-              ),
-            ],
+              ];
+              return Wrap(
+                spacing: RuachSpacing.sm,
+                runSpacing: RuachSpacing.sm,
+                children: cards
+                    .map((c) => SizedBox(width: cardWidth, child: c))
+                    .toList(),
+              );
+            },
           ),
           const SizedBox(height: RuachSpacing.lg),
-          Row(
-            children: [
-              Expanded(
-                child: RuachCard(
-                  child: Column(
-                    children: [
-                      Text(
-                        '${data.totalAccounts}',
-                        style: RuachTypography.displayMedium(isDark),
-                      ),
-                      Text(
-                        'Accounts',
-                        style: RuachTypography.bodySmall(isDark),
-                      ),
-                    ],
+          // `stretch` gives the three cards a common height so their borders
+          // line up when one label wraps and the others don't. It needs a
+          // bounded cross-axis extent to stretch to, and a Row inside a ListView
+          // has none — without IntrinsicHeight the stretch resolves to
+          // h=Infinity and layout asserts.
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _StatCard(
+                    count: data.totalAccounts,
+                    label: pluralize(data.totalAccounts, 'Account'),
                   ),
                 ),
-              ),
-              const SizedBox(width: RuachSpacing.sm),
-              Expanded(
-                child: RuachCard(
-                  child: Column(
-                    children: [
-                      Text(
-                        '${data.totalEas}',
-                        style: RuachTypography.displayMedium(isDark),
-                      ),
-                      Text('EAs', style: RuachTypography.bodySmall(isDark)),
-                    ],
+                const SizedBox(width: RuachSpacing.sm),
+                Expanded(
+                  child: _StatCard(
+                    count: data.totalEas,
+                    label: pluralize(data.totalEas, 'EA'),
                   ),
                 ),
-              ),
-              const SizedBox(width: RuachSpacing.sm),
-              Expanded(
-                child: RuachCard(
-                  child: Column(
-                    children: [
-                      Text(
-                        '${data.activeDeployments}',
-                        style: RuachTypography.displayMedium(isDark),
-                      ),
-                      Text('Active', style: RuachTypography.bodySmall(isDark)),
-                    ],
+                const SizedBox(width: RuachSpacing.sm),
+                Expanded(
+                  child: _StatCard(
+                    count: data.activeDeployments,
+                    label: 'Active',
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: RuachSpacing.lg),
           Text(
@@ -267,11 +261,63 @@ class _DashboardTab extends StatelessWidget {
       ),
     );
   }
+
+  /// Colours a signed profit-and-loss figure, or leaves it neutral.
+  ///
+  /// `startsWith('+') ? success : error` was a two-way test on three-way data,
+  /// so a flat "0" — and the "—" placeholder — rendered in loss red. Anything
+  /// that is not demonstrably a gain or a loss keeps the default text colour.
+  Color? _pnlColor(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty || value == '—') return null;
+    if (value.startsWith('+')) return RuachColors.success;
+    if (value.startsWith('-')) return RuachColors.error;
+    final parsed = double.tryParse(value.replaceAll(',', ''));
+    if (parsed == null || parsed == 0) return null;
+    return parsed > 0 ? RuachColors.success : RuachColors.error;
+  }
+}
+
+/// A count-over-label tile in the dashboard's three-across summary row.
+///
+/// Each tile gets a third of the screen — about 102dp on a 360dp phone — so at
+/// a 1.5x system font scale "Accounts" no longer fits and was clipped by the
+/// card. Scaling both lines down to the available width keeps the whole word
+/// readable at any font scale, the same guard `RuachMetricCard` already applies
+/// to its figure.
+class _StatCard extends StatelessWidget {
+  const _StatCard({required this.count, required this.label});
+
+  final int count;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return RuachCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('$count', style: RuachTypography.displayMedium(isDark)),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: RuachTypography.bodySmall(isDark),
+              maxLines: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _AccountsTab extends StatelessWidget {
   const _AccountsTab();
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -438,13 +484,15 @@ class _EaLibraryBodyState extends State<_EaLibraryBody> {
                           ),
                           const SizedBox(height: RuachSpacing.xxs),
                           Text(
-                            '${(a.fileSize / 1024).toStringAsFixed(0)} KB · ${a.versions.length} version(s)',
+                            '${formatArtifactFileSize(a.fileSize)} · '
+                            '${countLabel(a.versions.length, 'version')}',
                             style: RuachTypography.bodySmall(isDark),
                           ),
                         ],
                       ),
                     ),
-                    _scanBadge(a.scanStatus, isDark),
+                    const SizedBox(width: RuachSpacing.sm),
+                    RuachScanStatusBadge(scanStatus: a.scanStatus),
                   ],
                 ),
               ),
@@ -453,32 +501,17 @@ class _EaLibraryBodyState extends State<_EaLibraryBody> {
       ),
     );
   }
-
-  Widget _scanBadge(String status, bool isDark) {
-    switch (status) {
-      case 'clean':
-        return RuachStatusBadge(label: 'Clean', status: RuachStatus.success);
-      case 'scanning':
-        return RuachStatusBadge(label: 'Scanning', status: RuachStatus.warning);
-      case 'pending':
-        return RuachStatusBadge(label: 'Pending', status: RuachStatus.neutral);
-      case 'infected':
-        return RuachStatusBadge(label: 'Threat', status: RuachStatus.error);
-      case 'error':
-        return RuachStatusBadge(label: 'Error', status: RuachStatus.error);
-      default:
-        return RuachStatusBadge(label: status, status: RuachStatus.neutral);
-    }
-  }
 }
 
-class _PerformanceTab extends StatelessWidget {
-  const _PerformanceTab();
+/// Hosts the chart scanner. Named for what it shows: this tab was labelled
+/// "Performance" but has never rendered account performance.
+class _ScannerTab extends StatelessWidget {
+  const _ScannerTab();
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Performance')),
+      appBar: AppBar(title: const Text('Chart Scanner')),
       body: const ChartScannerView(),
     );
   }
@@ -527,11 +560,22 @@ class _SettingsTab extends StatelessWidget {
             ),
           ),
           const SizedBox(height: RuachSpacing.sm),
+          _menuItem(context, Icons.person_outline, 'Profile', '/profile'),
           _menuItem(
             context,
             Icons.notifications_outlined,
             'Notifications',
             '/notifications',
+          ),
+          // Reachable at last: /devices and /security-settings were routed but
+          // had no entry point anywhere in the app, so device revocation and
+          // the security controls could only be reached by deep link.
+          _menuItem(context, Icons.devices_outlined, 'Devices', '/devices'),
+          _menuItem(
+            context,
+            Icons.shield_outlined,
+            'Security',
+            '/security-settings',
           ),
           _menuItem(
             context,

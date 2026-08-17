@@ -21,8 +21,8 @@ class RuachWarningBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = _severityColors();
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = _severityColors(isDark);
     return Semantics(
       label: '${severity.name}: $message',
       child: Container(
@@ -85,37 +85,63 @@ class RuachWarningBanner extends StatelessWidget {
     );
   }
 
-  ({Color accent, Color background, Color text, IconData icon})
-  _severityColors() {
+  /// Builds a dark-mode banner by tinting its accent over the surface colour.
+  ///
+  /// Like the status pills, these pastels were shared by both themes and so
+  /// rendered as a near-white slab on a dark background.
+  ({Color accent, Color background, Color text, IconData icon}) _dark(
+    Color accent,
+    IconData icon,
+  ) => (
+    accent: accent,
+    background: Color.alphaBlend(
+      accent.withValues(alpha: 0.16),
+      RuachColors.surfaceDark,
+    ),
+    text: RuachColors.textPrimaryDark,
+    icon: icon,
+  );
+
+  ({Color accent, Color background, Color text, IconData icon}) _severityColors(
+    bool isDark,
+  ) {
     switch (severity) {
       case RuachBannerSeverity.warning:
-        return (
-          accent: RuachColors.warning,
-          background: const Color(0xFFFFFBEB),
-          text: const Color(0xFF92400E),
-          icon: Icons.warning_amber_rounded,
-        );
+        return isDark
+            ? _dark(RuachColors.warning, Icons.warning_amber_rounded)
+            : (
+                accent: RuachColors.warning,
+                background: const Color(0xFFFFFBEB),
+                text: const Color(0xFF92400E),
+                icon: Icons.warning_amber_rounded,
+              );
       case RuachBannerSeverity.error:
-        return (
-          accent: RuachColors.error,
-          background: const Color(0xFFFEF2F2),
-          text: const Color(0xFF991B1B),
-          icon: Icons.error_outline,
-        );
+        return isDark
+            ? _dark(RuachColors.error, Icons.error_outline)
+            : (
+                accent: RuachColors.error,
+                background: const Color(0xFFFEF2F2),
+                text: const Color(0xFF991B1B),
+                icon: Icons.error_outline,
+              );
       case RuachBannerSeverity.info:
-        return (
-          accent: RuachColors.info,
-          background: const Color(0xFFEFF6FF),
-          text: const Color(0xFF1E40AF),
-          icon: Icons.info_outline,
-        );
+        return isDark
+            ? _dark(RuachColors.info, Icons.info_outline)
+            : (
+                accent: RuachColors.info,
+                background: const Color(0xFFEFF6FF),
+                text: const Color(0xFF1E40AF),
+                icon: Icons.info_outline,
+              );
       case RuachBannerSeverity.success:
-        return (
-          accent: RuachColors.success,
-          background: const Color(0xFFF0FDF4),
-          text: const Color(0xFF166534),
-          icon: Icons.check_circle_outline,
-        );
+        return isDark
+            ? _dark(RuachColors.success, Icons.check_circle_outline)
+            : (
+                accent: RuachColors.success,
+                background: const Color(0xFFF0FDF4),
+                text: const Color(0xFF166534),
+                icon: Icons.check_circle_outline,
+              );
     }
   }
 }

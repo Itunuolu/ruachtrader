@@ -56,6 +56,15 @@ abstract class ApiService {
     required String fileName,
     required int fileSize,
   });
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  });
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+    required String storageKey,
+  });
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
@@ -544,6 +553,19 @@ class MockApiService implements ApiService {
     required String fileName,
     required int fileSize,
   }) async => 'https://storage.example.com/upload/${_id}_$fileName';
+
+  @override
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  }) async => 'https://storage.example.com/settings/${_id}_$fileName';
+
+  @override
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+    required String storageKey,
+  }) async {}
 
   @override
   Future<EaArtifact> confirmUpload({

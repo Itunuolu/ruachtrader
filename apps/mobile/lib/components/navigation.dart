@@ -33,10 +33,14 @@ class RuachNavigationShell extends StatelessWidget {
       selectedIcon: Icons.auto_fix_high,
       label: 'EAs',
     ),
+    // Labelled for what this tab actually opens — the chart scanner. It read
+    // "Performance", which promised an account performance view it does not
+    // show, and was also the one label too wide to fit five destinations
+    // across a 360dp screen.
     (
       icon: Icons.bar_chart_outlined,
       selectedIcon: Icons.bar_chart,
-      label: 'Performance',
+      label: 'Scanner',
     ),
     (
       icon: Icons.settings_outlined,

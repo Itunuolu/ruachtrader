@@ -473,7 +473,12 @@ class RealApiService implements ApiService {
               // them. The library only needs the version count.
               id: v['id'] as String? ?? '',
               version: v['versionLabel'] as String,
-              fileName: v['storageKey'] as String? ?? '',
+              // Deliberately not `storageKey`: that is the internal object
+              // path (`users/<uuid>/artifacts/<uuid>.ex5`) and must not reach
+              // the UI. `EaVersion` has no filename column of its own — the
+              // filename belongs to the artifact — so there is nothing safe to
+              // put here and the version card shows the size instead.
+              fileName: '',
               fileSize: v['fileSizeBytes'] as int? ?? 0,
               createdAt: DateTime.parse(v['createdAt'] as String),
             ),
@@ -497,8 +502,9 @@ class RealApiService implements ApiService {
       case 'READY':
         return 'clean';
       case 'QUARANTINED':
-      case 'REJECTED':
         return 'malicious';
+      case 'REJECTED':
+        return 'rejected';
       case 'DELETED':
         return 'deleted';
       default:
@@ -508,6 +514,7 @@ class RealApiService implements ApiService {
 
   String? _pendingArtifactId;
   String? _pendingStorageKey;
+  String? _pendingSettingsStorageKey;
 
   @override
   Future<String> getPresignedUploadUrl({
@@ -531,6 +538,44 @@ class RealApiService implements ApiService {
   }
 
   @override
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    final id = _pendingArtifactId;
+    if (id == null) {
+      throw Exception('No pending upload — start the EA upload first');
+    }
+    final resp = await _client.post(
+      '/v1/artifacts/$id/settings',
+      body: {'originalFilename': fileName, 'fileSizeBytes': fileSize},
+    );
+    if (!resp.isSuccess) throw Exception(_err(resp));
+    final m = resp.data as Map<String, dynamic>;
+    _pendingSettingsStorageKey = m['storageKey'] as String;
+    return m['uploadUrl'] as String;
+  }
+
+  @override
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+    required String storageKey,
+  }) async {
+    final id = _pendingArtifactId;
+    if (id == null) {
+      throw Exception('No pending upload — start the EA upload first');
+    }
+    final key = _pendingSettingsStorageKey ?? storageKey;
+    _pendingSettingsStorageKey = null;
+    final resp = await _client.post(
+      '/v1/artifacts/$id/settings/verify',
+      body: {'storageKey': key, 'expectedSizeBytes': fileSize},
+    );
+    if (!resp.isSuccess) throw Exception(_err(resp));
+  }
+
+  @override
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
@@ -543,6 +588,7 @@ class RealApiService implements ApiService {
     _pendingArtifactId = null;
     final key = _pendingStorageKey ?? storageKey;
     _pendingStorageKey = null;
+    _pendingSettingsStorageKey = null;
     final resp = await _client.post(
       '/v1/artifacts/$id/verify',
       body: {'storageKey': key, 'expectedSizeBytes': fileSize},

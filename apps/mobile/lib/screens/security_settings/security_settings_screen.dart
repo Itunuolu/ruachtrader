@@ -33,63 +33,78 @@ class _SecuritySettingsScreenState extends State<SecuritySettingsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: RuachSpacing.xxl),
-              Icon(
-                Icons.fingerprint,
-                size: 48,
-                color: isDark ? RuachColors.warmGold : RuachColors.midnightBlue,
-              ),
-              const SizedBox(height: RuachSpacing.lg),
-              Text(
-                'Security Settings',
-                style: RuachTypography.headlineLarge(isDark),
-              ),
-              const SizedBox(height: RuachSpacing.sm),
-              Text(
-                'Configure additional security for your account.',
-                style: RuachTypography.bodyMedium(isDark),
-              ),
-              const SizedBox(height: RuachSpacing.xxl),
-              RuachCard(
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.fingerprint,
-                      color: isDark
-                          ? RuachColors.warmGold
-                          : RuachColors.midnightBlue,
-                    ),
-                    const SizedBox(width: RuachSpacing.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Biometric Authentication',
-                            style: RuachTypography.titleMedium(isDark),
-                          ),
-                          const SizedBox(height: RuachSpacing.xxs),
-                          Text(
-                            'Use fingerprint or face unlock for app access',
-                            style: RuachTypography.bodySmall(isDark),
-                          ),
-                        ],
+              // The settings scroll, Continue stays put. With no scroll view the
+              // `Spacer` that used to sit here went negative at a large system
+              // font and pushed the button off the bottom of the screen.
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: RuachSpacing.xxl),
+                      Icon(
+                        Icons.fingerprint,
+                        size: 48,
+                        color: isDark
+                            ? RuachColors.warmGold
+                            : RuachColors.midnightBlue,
                       ),
-                    ),
-                    Switch(
-                      value: _biometricEnabled,
-                      onChanged: (v) => setState(() => _biometricEnabled = v),
-                    ),
-                  ],
+                      const SizedBox(height: RuachSpacing.lg),
+                      Text(
+                        'Security Settings',
+                        style: RuachTypography.headlineLarge(isDark),
+                      ),
+                      const SizedBox(height: RuachSpacing.sm),
+                      Text(
+                        'Configure additional security for your account.',
+                        style: RuachTypography.bodyMedium(isDark),
+                      ),
+                      const SizedBox(height: RuachSpacing.xxl),
+                      RuachCard(
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.fingerprint,
+                              color: isDark
+                                  ? RuachColors.warmGold
+                                  : RuachColors.midnightBlue,
+                            ),
+                            const SizedBox(width: RuachSpacing.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Biometric Authentication',
+                                    style: RuachTypography.titleMedium(isDark),
+                                  ),
+                                  const SizedBox(height: RuachSpacing.xxs),
+                                  Text(
+                                    'Use fingerprint or face unlock for app access',
+                                    style: RuachTypography.bodySmall(isDark),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(
+                              value: _biometricEnabled,
+                              onChanged: (v) =>
+                                  setState(() => _biometricEnabled = v),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: RuachSpacing.xl),
+                      RuachWarningBanner(
+                        severity: RuachBannerSeverity.info,
+                        message:
+                            'Your broker password will never be stored or displayed on this device after submission.',
+                      ),
+                      const SizedBox(height: RuachSpacing.xl),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(height: RuachSpacing.xl),
-              RuachWarningBanner(
-                severity: RuachBannerSeverity.info,
-                message:
-                    'Your broker password will never be stored or displayed on this device after submission.',
-              ),
-              const Spacer(),
               RuachPrimaryButton(
                 label: 'Continue',
                 loading: _loading,

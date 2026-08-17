@@ -12,6 +12,7 @@ import 'package:ruachtrader_mobile/services/api_service.dart';
 
 Widget _testApp(
   EaFilePicker pickFiles, {
+  EaFilePicker? pickSetFile,
   EaFileReader? readFile,
   ApiService? api,
   http.Client? uploadClient,
@@ -19,6 +20,7 @@ Widget _testApp(
   final app = MaterialApp(
     home: EaUploadScreen(
       pickFiles: pickFiles,
+      pickSetFile: pickSetFile,
       readFile: readFile,
       uploadClient: uploadClient,
     ),
@@ -103,6 +105,66 @@ void main() {
     );
   });
 
+  testWidgets('selects and displays an optional set file', (tester) async {
+    await tester.pumpWidget(
+      _testApp(
+        () async => FilePickerResult([
+          PlatformFile(
+            name: 'strategy.ex5',
+            size: 32,
+            path: '/ea/strategy.ex5',
+          ),
+        ]),
+        pickSetFile: () async => FilePickerResult([
+          PlatformFile(
+            name: 'conservative.SET',
+            size: 24,
+            path: '/ea/conservative.SET',
+          ),
+        ]),
+      ),
+    );
+
+    await tester.tap(find.text('Select .ex5 File'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Attach .set file (optional)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('conservative.SET'), findsOneWidget);
+  });
+
+  testWidgets('rejects a non-set optional settings selection', (tester) async {
+    await tester.pumpWidget(
+      _testApp(
+        () async => FilePickerResult([
+          PlatformFile(
+            name: 'strategy.ex5',
+            size: 32,
+            path: '/ea/strategy.ex5',
+          ),
+        ]),
+        pickSetFile: () async => FilePickerResult([
+          PlatformFile(
+            name: 'settings.zip',
+            size: 24,
+            path: '/ea/settings.zip',
+          ),
+        ]),
+      ),
+    );
+
+    await tester.tap(find.text('Select .ex5 File'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Attach .set file (optional)'));
+    await tester.pump();
+
+    expect(
+      find.text('Only .set settings files can be selected.'),
+      findsOneWidget,
+    );
+    expect(find.text('settings.zip'), findsNothing);
+  });
+
   testWidgets(
     'upload completes presign, storage PUT, verification, and navigation',
     (tester) async {
@@ -140,6 +202,67 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(storagePutCount, 1);
+      expect(find.text('Upload complete'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'uploads and verifies optional settings before finalizing the EA',
+    (tester) async {
+      final tempDirectory = Directory.systemTemp.createTempSync(
+        'ruach-ea-settings-upload-test-',
+      );
+      addTearDown(() => tempDirectory.deleteSync(recursive: true));
+      final eaFile = File('${tempDirectory.path}/strategy.ex5')
+        ..writeAsBytesSync(List<int>.filled(32, 0xeb));
+      final setFile = File('${tempDirectory.path}/conservative.set')
+        ..writeAsStringSync('Lots=0.10\nUseStopLoss=true');
+
+      final uploadedPaths = <String>[];
+      final uploadClient = MockClient((request) async {
+        uploadedPaths.add(request.url.path);
+        expect(request.method, 'PUT');
+        expect(request.headers['content-type'], 'application/octet-stream');
+        if (request.url.path.startsWith('/upload/')) {
+          expect(request.bodyBytes, List<int>.filled(32, 0xeb));
+        } else {
+          expect(request.url.path, startsWith('/settings/'));
+          expect(request.body, 'Lots=0.10\nUseStopLoss=true');
+        }
+        return http.Response('', 200);
+      });
+
+      await tester.pumpWidget(
+        _testApp(
+          () async => FilePickerResult([
+            PlatformFile(name: 'strategy.ex5', size: 32, path: eaFile.path),
+          ]),
+          pickSetFile: () async => FilePickerResult([
+            PlatformFile(
+              name: 'conservative.set',
+              size: setFile.lengthSync(),
+              path: setFile.path,
+            ),
+          ]),
+          readFile: (path) async => path.endsWith('.set')
+              ? 'Lots=0.10\nUseStopLoss=true'.codeUnits
+              : List<int>.filled(32, 0xeb),
+          api: MockApiService(),
+          uploadClient: uploadClient,
+        ),
+      );
+
+      await tester.tap(find.text('Select .ex5 File'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Attach .set file (optional)'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Upload & Scan'), 200);
+      await tester.tap(find.text('Upload & Scan'));
+      await tester.pumpAndSettle();
+
+      expect(uploadedPaths, hasLength(2));
+      expect(uploadedPaths[0], startsWith('/upload/'));
+      expect(uploadedPaths[1], startsWith('/settings/'));
       expect(find.text('Upload complete'), findsOneWidget);
     },
   );

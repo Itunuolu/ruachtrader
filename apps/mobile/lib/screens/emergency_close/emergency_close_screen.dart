@@ -12,7 +12,12 @@ class EmergencyCloseScreen extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(title: const Text('Close All Positions')),
-      body: Padding(
+      body: SingleChildScrollView(
+        // The whole warning scrolls, buttons included. This screen had no scroll
+        // view and four paragraphs of consequence text above two buttons; at a
+        // large system font the destructive action fell off the bottom. The
+        // buttons deliberately scroll *with* the warning rather than being
+        // pinned above it — you should have to pass the text to reach them.
         padding: const EdgeInsets.all(RuachSpacing.xl),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

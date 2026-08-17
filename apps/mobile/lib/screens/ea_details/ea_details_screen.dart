@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/file_size.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/artifacts_provider.dart';
 
@@ -44,6 +46,7 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
                       Icons.auto_fix_high,
@@ -52,19 +55,28 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
                           : RuachColors.midnightBlue,
                     ),
                     const SizedBox(width: RuachSpacing.sm),
-                    Text(a.name, style: RuachTypography.titleLarge(isDark)),
+                    // Display names are user-supplied and unbounded; without a
+                    // flex factor a long one overflowed this Row by 294px.
+                    Expanded(
+                      child: Text(
+                        a.name,
+                        style: RuachTypography.titleLarge(isDark),
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: RuachSpacing.md),
-                _row('File', a.fileName, isDark),
-                _row(
-                  'Size',
-                  '${(a.fileSize / 1024).toStringAsFixed(0)} KB',
-                  isDark,
+                RuachDetailRow(label: 'File', value: a.fileName),
+                RuachDetailRow(
+                  label: 'Size',
+                  value: formatArtifactFileSize(a.fileSize),
                 ),
-                _row('Uploaded', _formatDate(a.createdAt), isDark),
+                RuachDetailRow(
+                  label: 'Uploaded',
+                  value: formatDisplayDate(a.createdAt),
+                ),
                 const SizedBox(height: RuachSpacing.sm),
-                _scanBadge(a.scanStatus, isDark),
+                RuachScanStatusBadge(scanStatus: a.scanStatus),
               ],
             ),
           ),
@@ -82,24 +94,31 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
             ...a.versions.map(
               (v) => RuachCard(
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // The API's versionLabel already carries the "v"
+                          // prefix, so prepending another rendered "vv1".
                           Text(
-                            'v${v.version}',
+                            v.version,
                             style: RuachTypography.titleSmall(isDark),
                           ),
-                          Text(
-                            v.fileName,
-                            style: RuachTypography.bodySmall(isDark),
-                          ),
+                          // Version summaries carry no filename of their own,
+                          // so the size is the useful per-version fact.
+                          if (v.fileSize > 0)
+                            Text(
+                              formatArtifactFileSize(v.fileSize),
+                              style: RuachTypography.bodySmall(isDark),
+                            ),
                         ],
                       ),
                     ),
+                    const SizedBox(width: RuachSpacing.md),
                     Text(
-                      _formatDate(v.createdAt),
+                      formatDisplayDate(v.createdAt),
                       style: RuachTypography.bodySmall(isDark),
                     ),
                   ],
@@ -107,14 +126,24 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
               ),
             ),
           const SizedBox(height: RuachSpacing.xl),
-          RuachPrimaryButton(
-            label: 'Deploy This EA',
-            onPressed: () => Navigator.pushNamed(
-              context,
-              '/deployment-wizard',
-              arguments: {'artifactId': widget.artifactId},
+          // The deployment wizard only ever lists artifacts whose scan came
+          // back clean, so offering this unconditionally sent the user into a
+          // wizard that silently discarded the EA they had just picked. State
+          // the reason here instead of failing quietly two screens later.
+          if (a.scanStatus == 'clean')
+            RuachPrimaryButton(
+              label: 'Deploy This EA',
+              onPressed: () => Navigator.pushNamed(
+                context,
+                '/deployment-wizard',
+                arguments: {'artifactId': widget.artifactId},
+              ),
+            )
+          else
+            RuachWarningBanner(
+              message: _deployBlockedReason(a.scanStatus),
+              severity: _deployBlockedSeverity(a.scanStatus),
             ),
-          ),
           const SizedBox(height: RuachSpacing.md),
           RuachDestructiveButton(
             label: 'Delete EA',
@@ -139,30 +168,37 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
     );
   }
 
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xxs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
+  /// A label/value row.
+  ///
+  /// A bare `Spacer()` between two unconstrained `Text`s collapses to zero once
+  /// the value is wide, so a long filename both overflowed by 182px and ran
+  /// straight into its label ("FileInstitutional Grade..."). A fixed gap plus a
+  /// flexed, end-aligned value keeps the alignment and wraps instead.
 
-  Widget _scanBadge(String status, bool isDark) {
-    switch (status) {
-      case 'clean':
-        return RuachStatusBadge(
-          label: 'Scan: Clean',
-          status: RuachStatus.success,
-        );
+  /// Why this EA cannot be deployed, phrased for the person who uploaded it.
+  String _deployBlockedReason(String scanStatus) {
+    switch (scanStatus) {
+      case 'pending':
       case 'scanning':
-        return RuachStatusBadge(label: 'Scanning', status: RuachStatus.warning);
+        return 'This EA is still being scanned. Deployment unlocks once the '
+            'security scan finishes.';
+      case 'rejected':
+        return 'This EA did not pass its security scan, so it cannot be '
+            'deployed. Upload a replacement to try again.';
+      case 'malicious':
+      case 'quarantined':
+        return 'This EA was blocked by the security scan and cannot be '
+            'deployed.';
       default:
-        return RuachStatusBadge(label: status, status: RuachStatus.neutral);
+        return 'This EA cannot be deployed until its security scan reports a '
+            'clean result.';
     }
   }
 
-  String _formatDate(DateTime dt) => '${dt.day}/${dt.month}/${dt.year}';
+  /// A scan still in progress is information; anything else is a refusal.
+  RuachBannerSeverity _deployBlockedSeverity(String scanStatus) =>
+      switch (scanStatus) {
+        'pending' || 'scanning' => RuachBannerSeverity.info,
+        _ => RuachBannerSeverity.error,
+      };
 }

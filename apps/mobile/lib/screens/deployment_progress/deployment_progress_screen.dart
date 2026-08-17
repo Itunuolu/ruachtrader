@@ -99,9 +99,14 @@ class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
                                         : RuachColors.textDisabledLight)),
                       ),
                       const SizedBox(width: RuachSpacing.md),
-                      Text(
-                        _steps[i],
-                        style: RuachTypography.bodyMedium(isDark),
+                      // Flexed so a step name wraps instead of running past the
+                      // icon column: 'Provisioning terminal' needs more than the
+                      // 264dp left over at a doubled system font.
+                      Expanded(
+                        child: Text(
+                          _steps[i],
+                          style: RuachTypography.bodyMedium(isDark),
+                        ),
                       ),
                     ],
                   ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/accounts_provider.dart';
 import '../../providers/deployments_provider.dart';
@@ -52,11 +53,16 @@ class _AccountDetailsScreenState extends State<AccountDetailsScreen> {
         children: [
           Row(
             children: [
-              Text(
-                'Account Status',
-                style: RuachTypography.titleMedium(isDark),
+              // Flexed against the DEMO badge: 'Account Status' at titleMedium
+              // plus the badge exceeded 328dp at a large font, and a bare Spacer
+              // gave the heading nothing to shrink into.
+              Expanded(
+                child: Text(
+                  'Account Status',
+                  style: RuachTypography.titleMedium(isDark),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: RuachSpacing.sm),
               RuachDemoAccountBadge(),
             ],
           ),
@@ -73,13 +79,16 @@ class _AccountDetailsScreenState extends State<AccountDetailsScreen> {
           RuachCard(
             child: Column(
               children: [
-                _detailRow('Account Number', '#${a.mt5AccountNumber}', isDark),
-                _detailRow('Broker', a.broker, isDark),
-                _detailRow('Server', a.server, isDark),
+                RuachDetailRow(
+                  label: 'Account Number',
+                  value: '#${a.mt5AccountNumber}',
+                ),
+                RuachDetailRow(label: 'Broker', value: a.broker),
+                RuachDetailRow(label: 'Server', value: a.server),
                 if (a.accountType != null)
-                  _detailRow('Type', a.accountType!, isDark),
+                  RuachDetailRow(label: 'Type', value: a.accountType!),
                 if (a.currency != null)
-                  _detailRow('Currency', a.currency!, isDark),
+                  RuachDetailRow(label: 'Currency', value: a.currency!),
               ],
             ),
           ),
@@ -228,16 +237,20 @@ class _AccountDetailsScreenState extends State<AccountDetailsScreen> {
               child: Column(
                 children: [
                   if (a.lastHeartbeat != null)
-                    _detailRow(
-                      'Last Heartbeat',
-                      _formatTime(a.lastHeartbeat!),
-                      isDark,
+                    RuachDetailRow(
+                      label: 'Last Heartbeat',
+                      value: formatRelativeTime(
+                        a.lastHeartbeat!,
+                        withSeconds: true,
+                      ),
                     ),
                   if (a.lastSnapshot != null)
-                    _detailRow(
-                      'Last Snapshot',
-                      _formatTime(a.lastSnapshot!),
-                      isDark,
+                    RuachDetailRow(
+                      label: 'Last Snapshot',
+                      value: formatRelativeTime(
+                        a.lastSnapshot!,
+                        withSeconds: true,
+                      ),
                     ),
                 ],
               ),
@@ -319,17 +332,6 @@ class _AccountDetailsScreenState extends State<AccountDetailsScreen> {
     );
   }
 
-  Widget _detailRow(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
-
   Future<void> _requestVerification(
     String accountId,
     String deploymentId,
@@ -353,12 +355,5 @@ class _AccountDetailsScreenState extends State<AccountDetailsScreen> {
         ),
       ),
     );
-  }
-
-  String _formatTime(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    return '${diff.inHours}h ago';
   }
 }

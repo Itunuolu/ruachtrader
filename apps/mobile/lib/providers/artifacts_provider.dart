@@ -82,6 +82,40 @@ class ArtifactsProvider extends ChangeNotifier {
     }
   }
 
+  Future<String> getPresignedSettingsUrl({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    try {
+      return await _api.getPresignedSettingsUploadUrl(
+        fileName: fileName,
+        fileSize: fileSize,
+      );
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+    required String storageKey,
+  }) async {
+    try {
+      await _api.confirmSettingsUpload(
+        fileName: fileName,
+        fileSize: fileSize,
+        storageKey: storageKey,
+      );
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   Future<bool> deleteArtifact(String id) async {
     try {
       await _api.deleteArtifact(id);

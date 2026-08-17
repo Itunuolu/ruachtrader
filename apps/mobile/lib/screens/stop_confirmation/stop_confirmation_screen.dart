@@ -12,7 +12,10 @@ class StopConfirmationScreen extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(title: const Text('Stop Deployment')),
-      body: Padding(
+      body: SingleChildScrollView(
+        // Buttons scroll with the consequence list rather than being pinned
+        // above it. Unscrolled, the three info rows plus two buttons ran off the
+        // bottom at a large system font.
         padding: const EdgeInsets.all(RuachSpacing.xl),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
