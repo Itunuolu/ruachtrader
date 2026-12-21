@@ -2,6 +2,7 @@ import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import'
 import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'import' };
 import type { Queue } from 'bullmq';
 import { DeploymentsService } from '../src/deployments/deployments.service';
+import type { AdmitCommandInput } from '../src/deployments/dto/admit-command.dto';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const deploymentId = '22222222-2222-4222-8222-222222222222';
@@ -239,4 +240,163 @@ describe('DeploymentsService per-action control routes', () => {
     });
     expect(draft).not.toHaveProperty('targetOwnerUserId');
   });
+
+  it('admits STOP_EA through the stop route as a safety command with an audit event', async () => {
+    const { tx, prisma, queue, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('RUNNING'));
+    tx.deployment.findUnique.mockResolvedValue(currentEpochs());
+    tx.deploymentCommand.create.mockResolvedValue(createdCommand());
+
+    const command = await service.stop(userId, deploymentId);
+
+    expect(command).toMatchObject({ id: commandId });
+    expect(tx.deployment.update).toHaveBeenCalledWith({
+      where: { id: deploymentId },
+      data: { safetyEpoch: 10, version: 5 },
+    });
+    expect(tx.deploymentEvent.create).toHaveBeenCalledTimes(1);
+    expect(queue.add).toHaveBeenCalledWith(
+      'stop_ea',
+      { commandId, deploymentId, commandType: 'STOP_EA' },
+      expect.objectContaining({ removeOnComplete: true }),
+    );
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DEPLOYMENT_COMMAND_STOP_EA',
+        outcome: 'SUCCEEDED',
+      }),
+    );
+  });
+
+  it('refuses to stop a deployment whose EA is not running and audits the refusal', async () => {
+    const { tx, prisma, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('PROVISIONING'));
+
+    await expect(service.stop(userId, deploymentId)).rejects.toThrow('EA is not running');
+
+    expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DEPLOYMENT_COMMAND_STOP_EA',
+        outcome: 'REJECTED',
+        reasonCode: 'COMMAND_NOT_ADMISSIBLE',
+      }),
+    );
+  });
+
+  it('terminates a provisioning deployment so a trader is never left with one they cannot remove', async () => {
+    const { tx, prisma, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('PROVISIONING'));
+    tx.deployment.findUnique.mockResolvedValue(currentEpochs());
+    tx.deploymentCommand.create.mockResolvedValue(createdCommand());
+
+    const command = await service.terminate(userId, deploymentId);
+
+    expect(command).toMatchObject({ id: commandId });
+    expect(tx.deployment.update).toHaveBeenCalledWith({
+      where: { id: deploymentId },
+      data: { safetyEpoch: 10, version: 5 },
+    });
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DEPLOYMENT_COMMAND_TERMINATE_DEPLOYMENT',
+        outcome: 'SUCCEEDED',
+      }),
+    );
+  });
+
+  it.each(['RUNNING', 'TERMINATED'])(
+    'refuses to terminate a %s deployment: stop first, and TERMINATED is final',
+    async (status) => {
+      const { tx, prisma, audit, service } = createHarness();
+      (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment(status));
+
+      await expect(service.terminate(userId, deploymentId)).rejects.toThrow(
+        `Command TERMINATE_DEPLOYMENT not allowed in deployment state ${status}`,
+      );
+
+      expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+      expect(audit.append).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'REJECTED', reasonCode: 'COMMAND_NOT_ADMISSIBLE' }),
+      );
+    },
+  );
+
+  it('keeps the trader-facing refusal when start is attempted before the deployment is stopped', async () => {
+    const { tx, prisma, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('PROVISIONING'));
+
+    await expect(service.start(userId, deploymentId)).rejects.toThrow(
+      'EA can start only after demo verification and installation',
+    );
+
+    expect(prisma.terminalInstance.findFirst).not.toHaveBeenCalled();
+    expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DEPLOYMENT_COMMAND_START_EA', outcome: 'REJECTED' }),
+    );
+  });
+
+  it('audits a refusal made on the generic command endpoint', async () => {
+    const { prisma, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('PENDING'));
+
+    await expect(
+      service.admitCommand(userId, deploymentId, { type: 'CLOSE_ALL', parameters: {} }),
+    ).rejects.toThrow('Command CLOSE_ALL not allowed in deployment state PENDING');
+
+    expect(audit.append).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DEPLOYMENT_COMMAND_CLOSE_ALL',
+        outcome: 'REJECTED',
+        reasonCode: 'COMMAND_NOT_ADMISSIBLE',
+      }),
+    );
+  });
+
+  it('returns the original command when a per-action route is retried with the same Idempotency-Key', async () => {
+    const { tx, prisma, queue, audit, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    const original = { id: commandId, deploymentId, commandType: 'RESTART_TERMINAL' };
+    (prisma.deploymentCommand.findUnique as jest.Mock).mockResolvedValue(original);
+
+    const command = await service.restartTerminal(userId, deploymentId, 'retry-key');
+
+    expect(command).toBe(original);
+    expect(prisma.deploymentCommand.findUnique).toHaveBeenCalledWith({
+      where: { idempotencyKeyHash: 'retry-key' },
+    });
+    expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it.each(['NONSENSICAL', 'toString'])(
+    'never writes client-supplied command text %s into the audit record',
+    async (requestedType) => {
+      const { tx, prisma, audit, service } = createHarness();
+      (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+
+      await expect(
+        service.admitCommand(userId, deploymentId, {
+          type: requestedType as AdmitCommandInput['type'],
+          parameters: {},
+        }),
+      ).rejects.toThrow('Unknown command type');
+
+      expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+      expect(audit.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'DEPLOYMENT_COMMAND_UNKNOWN',
+          outcome: 'REJECTED',
+          reasonCode: 'COMMAND_FORBIDDEN',
+          metadataSafe: expect.objectContaining({
+            commandType: 'UNKNOWN',
+            reason: 'Unknown command type',
+          }),
+        }),
+      );
+    },
+  );
 });

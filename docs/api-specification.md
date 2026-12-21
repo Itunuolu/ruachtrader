@@ -264,6 +264,19 @@ and dual-demo checks with `M7 activation gate: release evidence is not yet appro
 This milestone does not authorize a live account or make uploaded EA execution
 reachable.
 
+### 8.1 Per-action routes
+
+The implementation also exposes one route per trader action under
+`POST /v1/deployments/{id}`: `start`, `stop`, `terminate`, `restart-terminal`,
+`disable-automated-trading`, `positions/{positionId}/close` and
+`positions/close-all`. Each admits its command through the same path as
+`POST /v1/deployments/{id}/commands`, so the ownership, state, incident,
+safety-epoch and activation-gate rules above apply and an optional
+`Idempotency-Key` header is honoured. The answer is `202` with the admitted
+command or the refusal that stopped admission: `404` when the deployment is not
+the caller's, `409` otherwise. A refused command, on any of these routes or the
+generic one, is audited as `DEPLOYMENT_COMMAND_{TYPE}` with outcome `REJECTED`.
+
 An `INSTALL_EA` success result is accepted only when it includes a lowercase SHA-256 `runtimeManifestDigest` and positive safe-integer `runtimeManifestGeneration`. The API persists both on the command's still-assigned `TerminalInstance` in the same transaction that advances the deployment to `STOPPED`; malformed or cross-target results fail closed. All `START_EA` admission paths reject client parameters and inject this service-owned binding before RT-CMD-1 signing.
 
 M7-A introduces `POST /v1/terminal/telemetry/snapshots` for the existing machine-authenticated terminal API. The request is a strict `RT-TELEMETRY-1` envelope with a separate HMAC key, fixed key ID/algorithm, canonical payload digest, assigned terminal/deployment IDs, fresh UTC capture time, durable positive sequence, hedging/demo mode, exact Decimal(20,6)-compatible strings, stable tickets, and account-wide counts. The API verifies authenticity before assignment lookup and advances the terminal's last-valid sequence/digest/time in the same transaction as snapshot persistence. Exact duplicate delivery is idempotent; stale, changed, cross-assignment, real-account, disconnected, unsupported-mode, over-precision, or malformed input is rejected and does not refresh trusted health. The legacy `POST /v1/terminal/snapshots` response remains compatible but its unsigned data is explicitly ineligible for health, risk, or activation evidence.

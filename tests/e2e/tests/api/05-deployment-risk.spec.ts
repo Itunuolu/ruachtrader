@@ -144,10 +144,15 @@ test.describe('Deployment Lifecycle', () => {
     });
     const dep = (await depRes.json()) as Record<string, unknown>;
 
+    // A new deployment is still provisioning, so start is refused for its
+    // state before the activation gate is even consulted. Nothing may claim
+    // the EA is running.
     const startRes = await api.post(`/v1/deployments/${dep['id']}/start`);
-    expect(startRes.status()).toBe(200);
-    const started = (await startRes.json()) as Record<string, unknown>;
-    expect(started['status']).toBe('RUNNING');
+    expect(startRes.status()).toBe(409);
+    const refused = (await startRes.json()) as Record<string, unknown>;
+    expect(refused['message']).toBe('EA can start only after demo verification and installation');
+    const after = await api.get(`/v1/deployments/${dep['id']}`);
+    expect(((await after.json()) as Record<string, unknown>)['status']).toBe('PROVISIONING');
   });
 
   test('11. trader stops deployment', async ({ api, traderEmail, traderPassword }) => {
@@ -195,12 +200,12 @@ test.describe('Deployment Lifecycle', () => {
     });
     const dep = (await depRes.json()) as Record<string, unknown>;
 
-    // Start then stop
-    await api.post(`/v1/deployments/${dep['id']}/start`);
+    // Nothing is running on a deployment that is still provisioning, so a stop
+    // is refused rather than acknowledged.
     const stopRes = await api.post(`/v1/deployments/${dep['id']}/stop`);
-    expect(stopRes.status()).toBe(200);
-    const stopped = (await stopRes.json()) as Record<string, unknown>;
-    expect(stopped['status']).toBe('STOPPED');
+    expect(stopRes.status()).toBe(409);
+    const refused = (await stopRes.json()) as Record<string, unknown>;
+    expect(refused['message']).toBe('EA is not running');
   });
 
   test('12. trader terminates deployment', async ({ api, traderEmail, traderPassword }) => {
@@ -247,10 +252,15 @@ test.describe('Deployment Lifecycle', () => {
     });
     const dep = (await depRes.json()) as Record<string, unknown>;
 
+    // Termination is admitted as a command, not performed on the spot: the
+    // deployment only becomes TERMINATED once a terminal confirms the cleanup.
     const termRes = await api.post(`/v1/deployments/${dep['id']}/terminate`);
-    expect(termRes.status()).toBe(200);
-    const terminated = (await termRes.json()) as Record<string, unknown>;
-    expect(terminated['status']).toBe('TERMINATED');
+    expect(termRes.status()).toBe(202);
+    const command = (await termRes.json()) as Record<string, unknown>;
+    expect(command['commandType']).toBe('TERMINATE_DEPLOYMENT');
+    expect(command['status']).toBe('CREATED');
+    const after = await api.get(`/v1/deployments/${dep['id']}`);
+    expect(((await after.json()) as Record<string, unknown>)['status']).toBe('PROVISIONING');
   });
 
   test('13. lists and gets deployment', async ({ api, traderEmail, traderPassword }) => {
