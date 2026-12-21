@@ -38,7 +38,26 @@ RESTART_SUCCESS = "restarted"
 SNAPSHOT_COLLECTED = "snapshot_collected"
 CLOSE_SUCCESS = "closed"
 TERMINATE_SUCCESS = "terminated"
+AUTOMATION_DISABLED = "automation_disabled"
 OPERATION_FAILED = "failed"
+
+
+def _failed(message: str) -> CommandOutput:
+    return CommandOutput(status=OPERATION_FAILED, output=None, error_message=message)
+
+
+def _automation_off(snapshot: Any) -> bool:
+    """True only when a connected MT5 reports automated trading as off.
+
+    A disconnected terminal also reports the flag as off, and a missing flag
+    reads as anything; neither is an observation, so neither confirms
+    anything. A safety command succeeds only on an observation.
+    """
+    status = getattr(snapshot, "connection", None)
+    return (
+        getattr(status, "connected", None) is True
+        and getattr(status, "automated_trading_enabled", None) is False
+    )
 
 
 def _mask_account_number(account_number: int | None) -> str | None:
@@ -94,6 +113,7 @@ class ProvisioningOrchestrator:
         download_url: Any,
         stage_terminal: Any | None = None,
         adapter_cancel_all_orders: Any | None = None,
+        adapter_shutdown: Any | None = None,
     ) -> None:
         self._create_dir = create_directory
         self._place_ex5 = place_ex5
@@ -116,6 +136,7 @@ class ProvisioningOrchestrator:
         self._download_url = download_url
         self._stage_terminal = stage_terminal
         self._adapter_cancel_all_orders = adapter_cancel_all_orders
+        self._adapter_shutdown = adapter_shutdown
 
     def provision(self, deployment_id: str, payload: dict[str, Any]) -> ProvisioningResult:
         try:
@@ -337,87 +358,114 @@ class ProvisioningOrchestrator:
                 error_message=str(exc),
             )
 
+    def _detach_ea(self, deployment_id: str | None) -> CommandOutput | None:
+        """Stops the EA and returns a failure output, or None when it was stopped.
+
+        Detaching the EA restarts MT5 and drops its session. With a
+        deployment, the demo account is then signed in again on the runtime
+        that no longer carries the EA: that connection is what is checked,
+        and what later order and position operations need. A stop is not a
+        confirmed stop until MT5 says so.
+        """
+        self._adapter_stop()
+        if deployment_id is None:
+            return None
+        credential_package = self._download_cred(deployment_id)
+        if not credential_package:
+            return _failed("No credential lease was issued for this deployment")
+        account_number = credential_package.get("accountNumber")
+        password = credential_package.get("password")
+        server = credential_package.get("server")
+        broker = credential_package.get("broker")
+        if not account_number or not password or not server:
+            return _failed("Credential lease is missing required MT5 connection fields")
+        expected_account = int(account_number)
+        self._adapter_login(expected_account, password, server)
+        stopped_status = self._adapter_status()
+        connection_error = _validate_demo_connection(
+            stopped_status,
+            expected_account_number=expected_account,
+            expected_server=server,
+            expected_broker=broker,
+        )
+        if connection_error:
+            return _failed(connection_error)
+        if stopped_status.automated_trading_enabled:
+            return _failed("MT5 did not confirm automated trading was disabled")
+        return None
+
+    def _account_without_pending_orders(self) -> Any:
+        """Cancels what can be cancelled.
+
+        Returns the account snapshot once no pending order remains, or a
+        failure output when MT5 still reports one.
+        """
+        snapshot = self._adapter_snapshot()
+        if snapshot.orders and self._adapter_cancel_all_orders is not None:
+            self._adapter_cancel_all_orders()
+            snapshot = self._adapter_snapshot()
+        if snapshot.orders:
+            return _failed("MT5 still has pending orders after EA stop")
+        return snapshot
+
     def stop_ea(self, deployment_id: str | None = None) -> CommandOutput:
         try:
-            self._adapter_stop()
-            if deployment_id is not None:
-                credential_package = self._download_cred(deployment_id)
-                if not credential_package:
-                    return CommandOutput(
-                        status=OPERATION_FAILED,
-                        output=None,
-                        error_message="No credential lease was issued for this deployment",
-                    )
-                account_number = credential_package.get("accountNumber")
-                password = credential_package.get("password")
-                server = credential_package.get("server")
-                broker = credential_package.get("broker")
-                if not account_number or not password or not server:
-                    return CommandOutput(
-                        status=OPERATION_FAILED,
-                        output=None,
-                        error_message="Credential lease is missing required MT5 connection fields",
-                    )
-                expected_account = int(account_number)
-                self._adapter_login(expected_account, password, server)
-                stopped_status = self._adapter_status()
-                connection_error = _validate_demo_connection(
-                    stopped_status,
-                    expected_account_number=expected_account,
-                    expected_server=server,
-                    expected_broker=broker,
-                )
-                if connection_error:
-                    return CommandOutput(
-                        status=OPERATION_FAILED,
-                        output=None,
-                        error_message=connection_error,
-                    )
-                if stopped_status.automated_trading_enabled:
-                    return CommandOutput(
-                        status=OPERATION_FAILED,
-                        output=None,
-                        error_message="MT5 did not confirm automated trading was disabled",
-                    )
-            snapshot = self._adapter_snapshot()
-            if snapshot.orders and self._adapter_cancel_all_orders is not None:
-                self._adapter_cancel_all_orders()
-                snapshot = self._adapter_snapshot()
-            if snapshot.orders:
-                return CommandOutput(
-                    status=OPERATION_FAILED,
-                    output=None,
-                    error_message="MT5 still has pending orders after EA stop",
-                )
+            failure = self._detach_ea(deployment_id)
+            if failure is not None:
+                return failure
+            settled = self._account_without_pending_orders()
+            if isinstance(settled, CommandOutput):
+                return settled
+            if not _automation_off(settled):
+                return _failed("MT5 did not confirm automated trading was disabled")
             return CommandOutput(
                 status=STOP_SUCCESS,
                 output={
-                    "positions": len(snapshot.positions),
-                    "orders": len(snapshot.orders),
+                    "positions": len(settled.positions),
+                    "orders": len(settled.orders),
+                    "automatedTrading": False,
                 },
                 error_message=None,
             )
         except Exception as exc:
+            return _failed(str(exc))
+
+    def disable_automated_trading(self, deployment_id: str) -> CommandOutput:
+        """Switches automated trading off by moving MT5 to its runtime without the EA.
+
+        This terminal has no switch that keeps the EA attached, so the
+        command does what a stop does and then asks MT5. That answer, not
+        the request, decides the result.
+        """
+        try:
+            failure = self._detach_ea(deployment_id)
+            if failure is not None:
+                return failure
+            if not _automation_off(self._adapter_snapshot()):
+                return _failed("MT5 did not confirm automated trading was disabled")
             return CommandOutput(
-                status=OPERATION_FAILED,
-                output=None,
-                error_message=str(exc),
+                status=AUTOMATION_DISABLED,
+                output={"automatedTrading": False},
+                error_message=None,
             )
+        except Exception as exc:
+            return _failed(str(exc))
 
     def restart_terminal(self) -> CommandOutput:
         try:
             self._adapter_restart()
+            restarted_status = self._adapter_status()
+            if not restarted_status.connected:
+                return _failed("MT5 did not reconnect after the terminal restart")
+            if restarted_status.automated_trading_enabled:
+                return _failed("MT5 resumed automated trading after the terminal restart")
             return CommandOutput(
                 status=RESTART_SUCCESS,
-                output=None,
+                output={"connected": True, "automatedTrading": False},
                 error_message=None,
             )
         except Exception as exc:
-            return CommandOutput(
-                status=OPERATION_FAILED,
-                output=None,
-                error_message=str(exc),
-            )
+            return _failed(str(exc))
 
     def collect_snapshot(self) -> CommandOutput:
         try:
@@ -449,47 +497,75 @@ class ProvisioningOrchestrator:
 
     def close_position(self, payload: dict[str, Any]) -> CommandOutput:
         try:
-            ticket = int(payload.get("ticket", 0))
+            raw_ticket = payload.get("ticket")
+            if isinstance(raw_ticket, bool):
+                return _failed("CLOSE_POSITION requires the position identifier")
+            ticket = int(raw_ticket if raw_ticket is not None else 0)
+            if ticket <= 0:
+                return _failed("CLOSE_POSITION requires the position identifier")
             self._adapter_close_pos(ticket)
+            if any(p.ticket == ticket for p in self._adapter_snapshot().positions):
+                return _failed(f"MT5 still reports position {ticket} as open")
             return CommandOutput(
                 status=CLOSE_SUCCESS,
                 output={"closedTicket": ticket},
                 error_message=None,
             )
         except Exception as exc:
-            return CommandOutput(
-                status=OPERATION_FAILED,
-                output=None,
-                error_message=str(exc),
-            )
+            return _failed(str(exc))
 
-    def close_all(self) -> CommandOutput:
+    def close_all(self, deployment_id: str | None = None) -> CommandOutput:
+        """Fences the EA, cancels pending orders, closes every position, then checks.
+
+        Detaching the EA restarts MT5 and drops its session, so the account is
+        signed in again before anything is sent to the broker. MT5 running
+        without the EA is what keeps new positions from opening while the old
+        ones are closed; the account is read again afterwards, because a close
+        request is not a closed position.
+        """
         try:
+            failure = self._detach_ea(deployment_id)
+            if failure is not None:
+                return failure
+            if self._adapter_cancel_all_orders is not None:
+                self._adapter_cancel_all_orders()
             self._adapter_close_all()
+            snapshot = self._adapter_snapshot()
+            if snapshot.orders or snapshot.positions:
+                return _failed(
+                    "MT5 still reports open orders or positions after the close-all request"
+                )
             return CommandOutput(
                 status=CLOSE_SUCCESS,
-                output={"closedAll": True},
+                output={"closedAll": True, "orders": 0, "positions": 0},
                 error_message=None,
             )
         except Exception as exc:
-            return CommandOutput(
-                status=OPERATION_FAILED,
-                output=None,
-                error_message=str(exc),
-            )
+            return _failed(str(exc))
 
-    def terminate(self) -> CommandOutput:
+    def terminate(self, deployment_id: str | None = None) -> CommandOutput:
+        """Stops the EA, resolves pending orders, then removes the deployment's files.
+
+        Pending orders stay live at the broker after the terminal is gone,
+        so any that remain keep the runtime in place for a retry. The
+        directory is only gone when a check says so.
+        """
         try:
-            self._adapter_stop()
+            failure = self._detach_ea(deployment_id)
+            if failure is not None:
+                return failure
+            settled = self._account_without_pending_orders()
+            if isinstance(settled, CommandOutput):
+                return _failed("MT5 still has pending orders; deployment resources were kept")
+            if self._adapter_shutdown is not None:
+                self._adapter_shutdown()
             self._clean_up()
+            if self._verify_dir():
+                return _failed("Deployment directory could not be removed")
             return CommandOutput(
                 status=TERMINATE_SUCCESS,
-                output=None,
+                output={"orders": 0},
                 error_message=None,
             )
         except Exception as exc:
-            return CommandOutput(
-                status=OPERATION_FAILED,
-                output=None,
-                error_message=str(exc),
-            )
+            return _failed(str(exc))

@@ -253,7 +253,13 @@ class SimulatedAgentRunner:
                 error_message="TRADING_ACTIVATION_GATE_CLOSED",
             )
         elif cmd_type == "STOP_EA":
-            return CommandOutput(status="completed", output={"simulated": True}, error_message=None)
+            # The API accepts a stop only with the facts MT5 would report, so
+            # the simulator states them too, flagged as simulated.
+            return CommandOutput(
+                status="completed",
+                output={"simulated": True, "automatedTrading": False, "orders": 0},
+                error_message=None,
+            )
         elif cmd_type == "RESTART_TERMINAL":
             return CommandOutput(status="completed", output={"simulated": True}, error_message=None)
         elif cmd_type == "COLLECT_SNAPSHOT":
@@ -270,8 +276,19 @@ class SimulatedAgentRunner:
             return CommandOutput(
                 status="completed", output={"terminated": True}, error_message=None
             )
-        elif cmd_type in ("DISABLE_AUTOMATED_TRADING", "ENABLE_AUTOMATED_TRADING"):
-            return CommandOutput(status="completed", output=None, error_message=None)
+        elif cmd_type == "DISABLE_AUTOMATED_TRADING":
+            return CommandOutput(
+                status="completed",
+                output={"simulated": True, "automatedTrading": False},
+                error_message=None,
+            )
+        elif cmd_type == "ENABLE_AUTOMATED_TRADING":
+            # Same as the terminal agent: there is nothing to switch on.
+            return CommandOutput(
+                status=OPERATION_FAILED,
+                output=None,
+                error_message="Automated trading can only be enabled by START_EA on this terminal",
+            )
         else:
             return CommandOutput(
                 status=OPERATION_FAILED,

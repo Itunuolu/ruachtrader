@@ -20,6 +20,7 @@ from ruach_host_control_service import (
 )
 
 from . import CAPABILITY_STATUS
+from .artifact_download import download_artifact
 from .command_poller import (
     CommandExpiredError,
     CommandReplayError,
@@ -107,14 +108,6 @@ def _load_account_attestation_lookup_key() -> str:
 
 def _get_hostname() -> str:
     return socket.gethostname()
-
-
-def _download_file(url: str, dest_dir: str) -> str:
-    import urllib.request
-
-    local = os.path.join(dest_dir, os.path.basename(url.split("?")[0]))
-    urllib.request.urlretrieve(url, local)
-    return local
 
 
 def _download_credential_package(
@@ -392,13 +385,15 @@ class AgentRunner:
         def adapter_cancel_all_orders() -> None:
             self._adapter.cancel_all_orders()
 
+        def adapter_shutdown() -> None:
+            self._adapter.shutdown()
+
         def adapter_status() -> Any:
             return self._adapter.get_connection_status()
 
         def download(url: str) -> str:
             tmp = os.path.join(self._settings.deployment_root, ".tmp")
-            os.makedirs(tmp, exist_ok=True)
-            return _download_file(url, tmp)
+            return download_artifact(url, tmp)
 
         def download_cred(deployment_id: str) -> dict[str, Any] | None:
             if self._api is None or self._terminal_id is None:
@@ -436,6 +431,7 @@ class AgentRunner:
             download_url=download_url,
             stage_terminal=stage_terminal,
             adapter_cancel_all_orders=adapter_cancel_all_orders,
+            adapter_shutdown=adapter_shutdown,
         )
 
     def _register_host(self) -> str | None:
@@ -705,14 +701,22 @@ class AgentRunner:
         elif cmd_type == "CLOSE_POSITION":
             return self._provisioning.close_position(payload)
         elif cmd_type == "CLOSE_ALL":
-            return self._provisioning.close_all()
+            return self._provisioning.close_all(cmd.deployment_id)
         elif cmd_type == "TERMINATE_DEPLOYMENT":
-            return self._provisioning.terminate()
-        elif cmd_type in ("DISABLE_AUTOMATED_TRADING", "ENABLE_AUTOMATED_TRADING"):
+            return self._provisioning.terminate(cmd.deployment_id)
+        elif cmd_type == "DISABLE_AUTOMATED_TRADING":
+            return self._provisioning.disable_automated_trading(cmd.deployment_id)
+        elif cmd_type == "ENABLE_AUTOMATED_TRADING":
+            # This terminal can only trade through an attached EA, so there is
+            # nothing for this command to switch on. Saying so is the whole
+            # result; reporting a success would leave the control plane
+            # believing automation is on.
             return CommandOutput(
-                status="completed",
+                status=OPERATION_FAILED,
                 output=None,
-                error_message=None,
+                error_message=(
+                    "Automated trading can only be enabled by START_EA on this terminal"
+                ),
             )
         else:
             return CommandOutput(
