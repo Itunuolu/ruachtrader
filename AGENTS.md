@@ -245,8 +245,10 @@ npm run db:seed
 npm run infra:down
 ```
 
-`infra:up` waits for PostgreSQL, Redis, MinIO, Mailpit, and ClamAV to become
-healthy, then creates or verifies the private local artifact bucket.
+`infra:up` waits for PostgreSQL, Redis, S3Mock (local S3 test double), Mailpit,
+and ClamAV to become healthy, then creates or verifies the private local
+artifact bucket. Object storage has no console UI; the bucket is ephemeral
+and re-uploads are needed after `infra:down`.
 
 Contributors must run every command relevant to their change before finishing
 and record commands and outcomes in the final structured report.

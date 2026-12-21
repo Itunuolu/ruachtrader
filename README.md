@@ -43,7 +43,7 @@ The committed `.env.example` contains placeholders only. Replace every `change_m
 
 ## Local infrastructure
 
-Validate and start PostgreSQL, Redis, MinIO, Mailpit, and ClamAV:
+Validate and start PostgreSQL, Redis, S3Mock (local S3 test double), Mailpit, and ClamAV:
 
 ```powershell
 npm run infra:validate
@@ -56,8 +56,11 @@ npm run db:seed
 
 Local consoles:
 
-- MinIO: `http://127.0.0.1:9001`
 - Mailpit: `http://127.0.0.1:8025`
+
+(Local object storage is Adobe S3Mock on `http://127.0.0.1:9000` with no
+console UI; the bucket is created by `npm run infra:up`. Its store is
+ephemeral: re-upload artifacts after `npm run infra:down`.)
 
 Stop services without deleting volumes:
 

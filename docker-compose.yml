@@ -35,61 +35,51 @@ services:
     restart: unless-stopped
     networks: [backend]
 
-  minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-    command: ['server', '/data', '--console-address', ':9001']
-    environment:
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+  # Local S3-compatible object storage (test double). Adobe S3Mock replaces
+  # the archived minio/minio distribution, whose images are no longer
+  # pullable from Docker Hub. It speaks the same SigV4/path-style S3 API the
+  # services use, stays on loopback with synthetic credentials, and accepts
+  # any local key: per-role IAM is intentionally absent locally while
+  # code-level isolation (server-generated users/<id>/... keys, ownership
+  # checks, short presigned URLs) is unchanged. Production still uses real
+  # S3-compatible storage with scoped policies.
+  s3mock:
+    image: adobe/s3mock:latest
     ports:
-      - '127.0.0.1:9000:9000'
-      - '127.0.0.1:9001:9001'
-    volumes:
-      - minio-data:/data
+      - '127.0.0.1:9000:9090'
     healthcheck:
-      test: ['CMD', 'curl', '--fail', 'http://localhost:9000/minio/health/live']
+      # busybox wget is available in the image; / answers 200 with the
+      # bucket listing once the application serves traffic.
+      test: ['CMD-SHELL', 'busybox wget -q -O /dev/null http://localhost:9090/']
       interval: 5s
       timeout: 5s
       retries: 20
-      start_period: 10s
+      start_period: 20s
     restart: unless-stopped
     networks: [backend]
 
-  minio-init:
-    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+  s3-init:
+    image: amazon/aws-cli:latest
     depends_on:
-      minio:
+      s3mock:
         condition: service_healthy
     environment:
       MINIO_BUCKET: ${MINIO_BUCKET:?MINIO_BUCKET is required}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
-      S3_API_ACCESS_KEY: ${S3_API_ACCESS_KEY:?S3_API_ACCESS_KEY is required}
-      S3_API_SECRET_KEY: ${S3_API_SECRET_KEY:?S3_API_SECRET_KEY is required}
-      S3_WORKER_ACCESS_KEY: ${S3_WORKER_ACCESS_KEY:?S3_WORKER_ACCESS_KEY is required}
-      S3_WORKER_SECRET_KEY: ${S3_WORKER_SECRET_KEY:?S3_WORKER_SECRET_KEY is required}
-    volumes:
-      - ./infrastructure/minio/api-policy.json:/policies/api-policy.json:ro
-      - ./infrastructure/minio/worker-policy.json:/policies/worker-policy.json:ro
+      AWS_ACCESS_KEY_ID: ${S3_API_ACCESS_KEY:?S3_API_ACCESS_KEY is required}
+      AWS_SECRET_ACCESS_KEY: ${S3_API_SECRET_KEY:?S3_API_SECRET_KEY is required}
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
     entrypoint:
       - /bin/sh
       - -ec
       - |
-        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
-        mc mb --ignore-existing "local/$$MINIO_BUCKET"
-        mc anonymous set none "local/$$MINIO_BUCKET"
-        while IFS= read -r line || [ -n "$$line" ]; do
-          printf '%s\n' "$${line//__BUCKET__/$$MINIO_BUCKET}"
-        done </policies/api-policy.json >/tmp/api-policy.json
-        while IFS= read -r line || [ -n "$$line" ]; do
-          printf '%s\n' "$${line//__BUCKET__/$$MINIO_BUCKET}"
-        done </policies/worker-policy.json >/tmp/worker-policy.json
-        mc admin policy info local ruach-api-storage >/dev/null 2>&1 || mc admin policy create local ruach-api-storage /tmp/api-policy.json
-        mc admin policy info local ruach-worker-storage >/dev/null 2>&1 || mc admin policy create local ruach-worker-storage /tmp/worker-policy.json
-        mc admin user info local "$$S3_API_ACCESS_KEY" >/dev/null 2>&1 || mc admin user add local "$$S3_API_ACCESS_KEY" "$$S3_API_SECRET_KEY"
-        mc admin user info local "$$S3_WORKER_ACCESS_KEY" >/dev/null 2>&1 || mc admin user add local "$$S3_WORKER_ACCESS_KEY" "$$S3_WORKER_SECRET_KEY"
-        mc admin policy attach local ruach-api-storage --user "$$S3_API_ACCESS_KEY"
-        mc admin policy attach local ruach-worker-storage --user "$$S3_WORKER_ACCESS_KEY"
+        for i in $(seq 1 30); do
+          if aws --endpoint-url http://s3mock:9090 s3api head-bucket --bucket "$$MINIO_BUCKET" 2>/dev/null; then exit 0; fi
+          if aws --endpoint-url http://s3mock:9090 s3 mb "s3://$$MINIO_BUCKET" 2>/dev/null; then exit 0; fi
+          sleep 2
+        done
+        echo "s3-init: bucket $$MINIO_BUCKET not ready" >&2
+        exit 1
     restart: 'no'
     networks: [backend]
 
@@ -128,6 +118,5 @@ networks:
 
 volumes:
   clamav-data:
-  minio-data:
   postgres-data:
   redis-data:
