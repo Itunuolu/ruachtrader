@@ -8,6 +8,7 @@ import { processArtifactScan } from './artifact-scan.processor.js';
 import { processRiskEvaluation, type RiskEvaluationJobData } from './risk-evaluation.processor.js';
 import { processControlJob, type ControlJobData } from './control.processor.js';
 import { processLeaseRecovery } from './lease-recovery.processor.js';
+import { OUTBOX_RELAY_INTERVAL_MS, processOutbox } from './outbox-relay.processor.js';
 import { getPrismaClient } from '@ruach/database';
 import { PrismaAuditSink } from '@ruach/audit';
 
@@ -62,6 +63,11 @@ async function bootstrap(): Promise<void> {
   const riskQueue = new Queue(RISK_EVALUATION_QUEUE, { connection });
   const controlQueue = new Queue(CONTROL_WORKER_QUEUE, { connection });
   const notificationQueue = new Queue(NOTIFICATION_QUEUE, { connection });
+  const scanQueue = new Queue(EA_SCAN_QUEUE, { connection });
+  const outboxQueues = {
+    [CONTROL_WORKER_QUEUE]: controlQueue,
+    [EA_SCAN_QUEUE]: scanQueue,
+  };
 
   const riskWorker = new Worker(
     RISK_EVALUATION_QUEUE,
@@ -119,6 +125,19 @@ async function bootstrap(): Promise<void> {
 
   const leaseRecoveryInterval = setInterval(scheduleLeaseRecovery, 15_000);
 
+  // Committed actions whose immediate publish failed, or whose publisher died
+  // mid-publish, are republished from their outbox records.
+  const scheduleOutboxRelay = async (): Promise<void> => {
+    try {
+      await processOutbox(prisma, outboxQueues, logger);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      logger.error('outbox_relay_failed', { error: msg });
+    }
+  };
+
+  const outboxRelayInterval = setInterval(scheduleOutboxRelay, OUTBOX_RELAY_INTERVAL_MS);
+
   const healthServer = createFoundationHealthServer({
     host: environment.HEALTH_HOST,
     port: environment.WORKER_PORT,
@@ -151,6 +170,7 @@ async function bootstrap(): Promise<void> {
   const shutdown = async (): Promise<void> => {
     clearInterval(scheduleInterval);
     clearInterval(leaseRecoveryInterval);
+    clearInterval(outboxRelayInterval);
     healthServer.close();
     await controlWorker.close();
     await scanWorker.close();
@@ -158,6 +178,7 @@ async function bootstrap(): Promise<void> {
     await riskQueue.close();
     await controlQueue.close();
     await notificationQueue.close();
+    await scanQueue.close();
     await connection.quit();
     await prisma.$disconnect();
   };

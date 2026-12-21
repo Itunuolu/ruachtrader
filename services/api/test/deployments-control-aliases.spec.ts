@@ -3,6 +3,7 @@ import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'i
 import type { Queue } from 'bullmq';
 import { DeploymentsService } from '../src/deployments/deployments.service';
 import type { AdmitCommandInput } from '../src/deployments/dto/admit-command.dto';
+import type { CreateDeploymentInput } from '../src/deployments/dto/create-deployment.dto';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const deploymentId = '22222222-2222-4222-8222-222222222222';
@@ -11,15 +12,25 @@ const commandId = '44444444-4444-4444-8444-444444444444';
 
 function createHarness() {
   const tx = {
-    deployment: { findUnique: jest.fn(), update: jest.fn() },
+    deployment: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
     deploymentCommand: { create: jest.fn() },
     deploymentEvent: { create: jest.fn() },
+    // Echoes the row it is asked to write, as the database would return it.
+    outboxMessage: {
+      create: jest.fn(async (args: { data: Record<string, unknown> }) => ({
+        id: 'outbox-1',
+        ...args.data,
+      })),
+    },
   };
   const prisma = {
     deployment: { findUnique: jest.fn() },
     deploymentCommand: { create: jest.fn(), findUnique: jest.fn() },
     terminalInstance: { findFirst: jest.fn() },
     riskIncident: { count: jest.fn().mockResolvedValue(0) },
+    tradingAccount: { findUnique: jest.fn() },
+    eaArtifact: { findUnique: jest.fn() },
+    outboxMessage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     $transaction: jest.fn(async (run: (client: typeof tx) => unknown) => run(tx)),
   } as unknown as PrismaClient;
   const queue = { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue;
@@ -399,4 +410,115 @@ describe('DeploymentsService per-action control routes', () => {
       );
     },
   );
+});
+
+describe('DeploymentsService outbox delivery', () => {
+  function stubAdmissibleRestart() {
+    const harness = createHarness();
+    (harness.prisma.deployment.findUnique as jest.Mock).mockResolvedValue(
+      ownedDeployment('STOPPED'),
+    );
+    harness.tx.deployment.findUnique.mockResolvedValue(currentEpochs());
+    harness.tx.deploymentCommand.create.mockResolvedValue(createdCommand());
+    return harness;
+  }
+
+  it('records the delivery row in the same transaction as the command, then publishes it', async () => {
+    const { tx, prisma, queue, service } = stubAdmissibleRestart();
+
+    await service.restartTerminal(userId, deploymentId);
+
+    expect(tx.outboxMessage.create).toHaveBeenCalledWith({
+      data: {
+        aggregateType: 'DEPLOYMENT_COMMAND',
+        aggregateId: commandId,
+        aggregateVersion: 1,
+        eventType: 'DEPLOYMENT_COMMAND_CREATED',
+        queueName: 'ruach-foundation-control',
+        jobName: 'restart_terminal',
+        jobId: `restart_terminal-${commandId}`,
+        payload: { commandId, deploymentId, commandType: 'RESTART_TERMINAL' },
+        jobOptions: { removeOnComplete: true, removeOnFail: false },
+      },
+    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'restart_terminal',
+      { commandId, deploymentId, commandType: 'RESTART_TERMINAL' },
+      { removeOnComplete: true, removeOnFail: false, jobId: `restart_terminal-${commandId}` },
+    );
+    expect(prisma.outboxMessage.updateMany).toHaveBeenCalledWith({
+      where: { id: 'outbox-1', status: { in: ['PENDING', 'PUBLISHING'] } },
+      data: expect.objectContaining({ status: 'PUBLISHED' }),
+    });
+  });
+
+  it('keeps an admitted command, and its audit event, when the queue is unreachable', async () => {
+    const { prisma, queue, audit, service } = stubAdmissibleRestart();
+    (queue.add as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('queue connection refused'), { code: 'ECONNREFUSED' }),
+    );
+
+    const command = await service.restartTerminal(userId, deploymentId);
+
+    // Admission was committed, so the request succeeds and the relay delivers.
+    expect(command).toMatchObject({ id: commandId });
+    expect(prisma.outboxMessage.updateMany).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'SUCCEEDED',
+        action: 'DEPLOYMENT_COMMAND_RESTART_TERMINAL',
+      }),
+    );
+  });
+
+  it('records both provisioning commands before publishing either', async () => {
+    const { tx, prisma, queue, service } = createHarness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue({
+      id: 'account-1',
+      userId,
+      status: 'ACTIVE',
+      brokerServer: {
+        isDemo: true,
+        name: 'Deriv-Demo',
+        broker: { name: 'Deriv', status: 'ACTIVE' },
+      },
+    });
+    (prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue({
+      id: 'artifact-1',
+      userId,
+      status: 'READY',
+      storageKey: 'users/x/artifacts/ea.ex5',
+      sha256: 'a'.repeat(64),
+      settings: null,
+    });
+    tx.deployment.create.mockResolvedValue({ id: deploymentId });
+    (tx.deploymentCommand.create as jest.Mock)
+      .mockResolvedValueOnce({ id: 'cmd-provision' })
+      .mockResolvedValueOnce({ id: 'cmd-install' });
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('PROVISIONING'));
+
+    await service.create(userId, {
+      accountId: 'account-1',
+      artifactId: 'artifact-1',
+      symbol: 'EURUSD',
+      timeframe: 'H1',
+    } as CreateDeploymentInput);
+
+    expect(tx.outboxMessage.create).toHaveBeenCalledTimes(2);
+    expect(tx.outboxMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        jobName: 'provision',
+        aggregateId: 'cmd-provision',
+        payload: { commandId: 'cmd-provision', deploymentId, commandType: 'PROVISION' },
+      }),
+    });
+    expect(tx.outboxMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        jobName: 'install_ea',
+        aggregateId: 'cmd-install',
+        payload: { commandId: 'cmd-install', deploymentId, commandType: 'INSTALL_EA' },
+      }),
+    });
+    expect(queue.add).toHaveBeenCalledTimes(2);
+  });
 });

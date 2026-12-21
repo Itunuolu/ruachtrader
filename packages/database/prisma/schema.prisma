@@ -1259,3 +1259,33 @@ model NotificationDelivery {
   @@index([status, retryCount])
   @@map("notification_deliveries")
 }
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHING
+  PUBLISHED
+}
+
+model OutboxMessage {
+  id               String       @id @default(uuid()) @db.Uuid
+  aggregateType    String
+  aggregateId      String
+  aggregateVersion Int
+  eventType        String
+  queueName        String
+  jobName          String
+  jobId            String       @unique
+  payload          Json
+  jobOptions       Json
+  status           OutboxStatus @default(PENDING)
+  attempts         Int          @default(0)
+  availableAt      DateTime     @default(now())
+  claimedAt        DateTime?
+  lastErrorCode    String?
+  createdAt        DateTime     @default(now())
+  publishedAt      DateTime?
+
+  @@index([status, availableAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_messages")
+}

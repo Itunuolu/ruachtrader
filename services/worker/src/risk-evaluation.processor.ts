@@ -1,7 +1,8 @@
 import { type Queue } from 'bullmq';
 import type { AuditSink } from '@ruach/audit';
-import type { CommandStatus, PrismaClient, RiskActionType } from '@ruach/database';
+import type { CommandStatus, OutboxMessage, PrismaClient, RiskActionType } from '@ruach/database';
 import { type NotificationType } from '@ruach/notifications';
+import { JsonLogger } from '@ruach/observability';
 import {
   EvaluationEngine,
   SimpleDecimal,
@@ -9,6 +10,8 @@ import {
   type PolicyLimits,
   type Violation,
 } from '@ruach/risk-monitor';
+import { CONTROL_WORKER_QUEUE } from './foundation.js';
+import { publishOutboxRow } from './outbox-relay.processor.js';
 
 export interface RiskEvaluationJobData {
   policyId: string;
@@ -18,10 +21,17 @@ export interface RiskEvaluationJobData {
 interface SafetyCommandIntent {
   readonly id: string;
   readonly commandType: string;
+  readonly outbox: OutboxMessage;
 }
 
 const TRUSTED_SNAPSHOT_MAX_AGE_SECONDS = 15;
 const SAFETY_COMMAND_TTL_MS = 60_000;
+const SAFETY_JOB_OPTIONS = {
+  attempts: 20,
+  backoff: { type: 'exponential' as const, delay: 1_000 },
+  removeOnComplete: true,
+  removeOnFail: false,
+};
 
 function criticalViolation(rule: string, message: string): Violation {
   return {
@@ -40,27 +50,20 @@ function sumVolumes(values: ReadonlyArray<{ volume: { toString(): string } }>): 
   );
 }
 
-async function enqueueSafetyCommands(
+/**
+ * Publishes the containment commands that the evaluation transaction already
+ * committed together with their outbox records. A queue outage must neither
+ * fail the evaluation nor lose the commands: the relay republishes the rows.
+ */
+async function publishSafetyCommands(
   commands: readonly SafetyCommandIntent[],
-  deploymentId: string,
+  prisma: PrismaClient,
   controlQueue: Queue,
+  logger: JsonLogger,
 ): Promise<void> {
+  const queues = { [CONTROL_WORKER_QUEUE]: controlQueue };
   for (const command of commands) {
-    await controlQueue.add(
-      command.commandType.toLowerCase(),
-      {
-        commandId: command.id,
-        deploymentId,
-        commandType: command.commandType,
-      },
-      {
-        jobId: `risk-safety-${command.id}`,
-        attempts: 20,
-        backoff: { type: 'exponential', delay: 1_000 },
-        removeOnComplete: true,
-        removeOnFail: false,
-      },
-    );
+    await publishOutboxRow(prisma, queues, command.outbox, logger);
   }
 }
 
@@ -70,6 +73,7 @@ export async function processRiskEvaluation(
   auditSink: AuditSink,
   notificationQueue: Queue,
   controlQueue: Queue,
+  logger: JsonLogger = new JsonLogger('ruach-risk-evaluator'),
 ): Promise<void> {
   const { policyId, deploymentId } = job.data;
   const policy = await prisma.riskPolicy.findUnique({ where: { id: policyId } });
@@ -267,14 +271,9 @@ export async function processRiskEvaluation(
     where: { evidenceKey },
   });
   if (existingEvaluation !== null) {
-    const existingCommands = await prisma.deploymentCommand.findMany({
-      where: {
-        deploymentId,
-        idempotencyScope: { startsWith: `RISK_CONTAINMENT:${existingEvaluation.id}:` },
-      },
-      select: { id: true, commandType: true },
-    });
-    await enqueueSafetyCommands(existingCommands, deploymentId, controlQueue);
+    // This evidence was already evaluated, and its containment commands were
+    // committed together with their outbox records. Re-delivery is the outbox
+    // relay's job; admitting anything here would duplicate the containment.
     return;
   }
 
@@ -437,6 +436,19 @@ export async function processRiskEvaluation(
             idempotencyKeyHash: `risk-containment-${evaluation.id}-${spec.commandType}`,
           },
         });
+        const outbox = await tx.outboxMessage.create({
+          data: {
+            aggregateType: 'DEPLOYMENT_COMMAND',
+            aggregateId: command.id,
+            aggregateVersion: 1,
+            eventType: 'DEPLOYMENT_COMMAND_CREATED',
+            queueName: CONTROL_WORKER_QUEUE,
+            jobName: spec.commandType.toLowerCase(),
+            jobId: `risk-safety-${command.id}`,
+            payload: { commandId: command.id, deploymentId, commandType: spec.commandType },
+            jobOptions: SAFETY_JOB_OPTIONS,
+          },
+        });
         await tx.riskAction.create({
           data: {
             incidentId: primaryIncidentId,
@@ -445,7 +457,7 @@ export async function processRiskEvaluation(
             targetId: command.id,
           },
         });
-        safetyCommands.push({ id: command.id, commandType: spec.commandType });
+        safetyCommands.push({ id: command.id, commandType: spec.commandType, outbox });
       }
       await tx.riskAction.create({
         data: {
@@ -495,7 +507,7 @@ export async function processRiskEvaluation(
     },
   });
 
-  await enqueueSafetyCommands(transactionResult.safetyCommands, deploymentId, controlQueue);
+  await publishSafetyCommands(transactionResult.safetyCommands, prisma, controlQueue, logger);
   for (const incident of newIncidents) {
     const notificationType = mapSeverityToNotificationType(incident.severity);
     await notificationQueue.add(

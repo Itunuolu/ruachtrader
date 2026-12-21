@@ -39,6 +39,7 @@ export type {
   TerminalHost,
   TerminalInstance,
   TerminalHeartbeat,
+  OutboxMessage,
 } from './generated/prisma/client.js';
 export type {
   UserRole,
@@ -73,6 +74,7 @@ export {
   NotificationChannel,
   NotificationDeliveryStatus,
   NotificationPriority,
+  OutboxStatus,
 } from './generated/prisma/client.js';
 
 let cachedClient: PrismaClient | undefined;

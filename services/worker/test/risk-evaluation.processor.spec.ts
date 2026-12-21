@@ -69,6 +69,7 @@ function createHarness() {
   const operation = () => jest.fn<(input: unknown) => Promise<unknown>>();
   const transaction =
     jest.fn<(callback: (transactionClient: unknown) => Promise<unknown>) => Promise<unknown>>();
+  const outboxCreate = operation();
   const prisma = {
     riskPolicy: { findUnique: operation() },
     deployment: {
@@ -93,8 +94,17 @@ function createHarness() {
     },
     riskAction: { create: operation() },
     deploymentEvent: { create: operation() },
+    outboxMessage: {
+      // Echoes the row it is asked to write, as the database would return it.
+      create: outboxCreate,
+      updateMany: operation().mockResolvedValue({ count: 1 }),
+    },
     $transaction: transaction,
   };
+  outboxCreate.mockImplementation(async (rawInput: unknown) => {
+    const input = rawInput as { data: Record<string, unknown> };
+    return { id: `outbox-${String(input.data['jobId'])}`, ...input.data };
+  });
   transaction.mockImplementation(async (callback) => callback(prisma));
   const audit = {
     append: jest.fn<(input: unknown) => Promise<string>>().mockResolvedValue('audit-id'),
@@ -108,6 +118,7 @@ function createHarness() {
     add: jest
       .fn<(name: string, data: unknown, options: unknown) => Promise<unknown>>()
       .mockResolvedValue(undefined),
+    getJob: jest.fn<(id: string) => Promise<unknown>>().mockResolvedValue(undefined),
   };
   return { prisma, audit, notifications, control };
 }
@@ -232,11 +243,67 @@ describe('trusted risk evaluation and containment', () => {
         ([input]) => (input as { data: { commandType: string } }).data.commandType,
       ),
     ).toEqual(['DISABLE_AUTOMATED_TRADING', 'STOP_EA', 'CANCEL_PENDING_ORDERS']);
+    // Each command is committed with the record that delivers it, and only
+    // then published.
+    expect(harness.prisma.outboxMessage.create).toHaveBeenCalledTimes(3);
+    expect(harness.prisma.outboxMessage.create).toHaveBeenCalledWith({
+      data: {
+        aggregateType: 'DEPLOYMENT_COMMAND',
+        aggregateId: 'command-1',
+        aggregateVersion: 1,
+        eventType: 'DEPLOYMENT_COMMAND_CREATED',
+        queueName: 'ruach-foundation-control',
+        jobName: 'disable_automated_trading',
+        jobId: 'risk-safety-command-1',
+        payload: {
+          commandId: 'command-1',
+          deploymentId: DEPLOYMENT_ID,
+          commandType: 'DISABLE_AUTOMATED_TRADING',
+        },
+        jobOptions: {
+          attempts: 20,
+          backoff: { type: 'exponential', delay: 1_000 },
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      },
+    });
     expect(harness.control.add).toHaveBeenCalledTimes(3);
     expect(harness.notifications.add).toHaveBeenCalled();
   });
 
-  it('re-enqueues existing containment intents without creating another evaluation', async () => {
+  it('still publishes containment when the control queue is unreachable', async () => {
+    const harness = createHarness();
+    harness.prisma.riskPolicy.findUnique.mockResolvedValue(policy());
+    harness.prisma.deployment.findUnique
+      .mockResolvedValueOnce(trustedDeployment())
+      .mockResolvedValueOnce({
+        safetyEpoch: 8,
+        controlPlaneEpoch: 4,
+        terminalInstanceId: TERMINAL_ID,
+      });
+    harness.prisma.accountSnapshot.findFirst.mockResolvedValue(null);
+    harness.prisma.riskEvaluation.findUnique.mockResolvedValue(null);
+    harness.prisma.riskEvaluation.create.mockResolvedValue({
+      id: '66666666-6666-4666-8666-666666666666',
+    });
+    harness.prisma.terminalInstance.updateMany.mockResolvedValue({ count: 1 });
+    harness.prisma.deployment.updateMany.mockResolvedValue({ count: 1 });
+    harness.prisma.riskIncident.findFirst.mockResolvedValue(null);
+    harness.prisma.riskIncident.create.mockResolvedValue({ id: 'incident-1' });
+    harness.prisma.deploymentCommand.create.mockResolvedValue({ id: 'command-1' });
+    harness.control.add.mockRejectedValue(
+      Object.assign(new Error('RAW-QUEUE-ERROR-MARKER'), { code: 'ECONNREFUSED' }),
+    );
+
+    // The containment is committed; losing the queue cannot undo it.
+    await expect(run(harness)).resolves.toBeUndefined();
+
+    expect(harness.prisma.deploymentCommand.create).toHaveBeenCalledTimes(3);
+    expect(harness.prisma.outboxMessage.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('adds nothing when the same evidence is evaluated again', async () => {
     const harness = createHarness();
     harness.prisma.riskPolicy.findUnique.mockResolvedValue(policy());
     harness.prisma.deployment.findUnique.mockResolvedValue(trustedDeployment());
@@ -246,18 +313,13 @@ describe('trusted risk evaluation and containment', () => {
     harness.prisma.riskEvaluation.findUnique.mockResolvedValue({
       id: '66666666-6666-4666-8666-666666666666',
     });
-    harness.prisma.deploymentCommand.findMany.mockResolvedValue([
-      { id: 'command-1', commandType: 'STOP_EA' },
-    ]);
 
     await run(harness);
 
+    // The earlier run committed its commands with their outbox records, and
+    // the relay re-delivers those. The evaluator must not duplicate them.
     expect(harness.prisma.riskEvaluation.create).not.toHaveBeenCalled();
-    expect(harness.control.add).toHaveBeenCalledTimes(1);
-    expect(harness.control.add).toHaveBeenCalledWith(
-      'stop_ea',
-      expect.objectContaining({ commandId: 'command-1' }),
-      expect.objectContaining({ jobId: 'risk-safety-command-1' }),
-    );
+    expect(harness.prisma.deploymentCommand.create).not.toHaveBeenCalled();
+    expect(harness.control.add).not.toHaveBeenCalled();
   });
 });

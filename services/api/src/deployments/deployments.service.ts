@@ -14,11 +14,20 @@ import type {
   DeploymentStatus,
   CommandStatus,
   RiskPolicyStatus,
+  OutboxMessage,
 } from '@ruach/database' with {
   'resolution-mode': 'import',
 };
 import type { AuditSink } from '@ruach/audit';
+import { JsonLogger } from '@ruach/observability';
 import { DI_TOKENS } from '../common/di-tokens.js';
+import {
+  CONTROL_QUEUE_NAME,
+  commandOutboxData,
+  publishOutboxRecord,
+  toOutboxRecord,
+  type OutboxJobOptions,
+} from '../common/outbox.js';
 import type { CreateDeploymentInput } from './dto/create-deployment.dto.js';
 import type { AdmitCommandInput } from './dto/admit-command.dto.js';
 import type { UpdateRiskPolicyInput, CreateRiskPolicyInput } from './dto/risk-policy.dto.js';
@@ -90,6 +99,18 @@ const COMMAND_UNAVAILABLE_MESSAGE: Record<string, string> = {
   STOP_EA: 'EA is not running',
 };
 
+const ADMITTED_COMMAND_JOB_OPTIONS: OutboxJobOptions = {
+  removeOnComplete: true,
+  removeOnFail: false,
+};
+
+const PROVISIONING_JOB_OPTIONS: OutboxJobOptions = {
+  attempts: 20,
+  backoff: { type: 'exponential', delay: 1_000 },
+  removeOnComplete: true,
+  removeOnFail: false,
+};
+
 @Injectable()
 export class DeploymentsService {
   public constructor(
@@ -97,6 +118,19 @@ export class DeploymentsService {
     @Inject(DI_TOKENS.AUDIT_SINK) private readonly auditSink: AuditSink,
     @Inject(DI_TOKENS.CONTROL_QUEUE) private readonly controlQueue: Queue,
   ) {}
+
+  private readonly logger = new JsonLogger('ruach-api');
+
+  // Called after the transaction that wrote the record. A queue outage here
+  // only delays the job: the worker's outbox relay republishes from the row.
+  private publishOutbox(row: OutboxMessage) {
+    return publishOutboxRecord(
+      this.prisma,
+      { [CONTROL_QUEUE_NAME]: this.controlQueue },
+      toOutboxRecord(row),
+      this.logger,
+    );
+  }
 
   private async fetchWithIncludes(id: string) {
     return this.prisma.deployment.findUnique({
@@ -215,45 +249,32 @@ export class DeploymentsService {
           idempotencyKeyHash: `install-ea-${created.id}`,
         },
       });
-      return {
-        deployment: created,
-        provisionCommandId: provisionCommand.id,
-        installCommandId: installCommand.id,
-      };
+      const outbox = [
+        await tx.outboxMessage.create({
+          data: commandOutboxData(
+            provisionCommand.id,
+            created.id,
+            'PROVISION',
+            PROVISIONING_JOB_OPTIONS,
+          ),
+        }),
+        await tx.outboxMessage.create({
+          data: commandOutboxData(
+            installCommand.id,
+            created.id,
+            'INSTALL_EA',
+            PROVISIONING_JOB_OPTIONS,
+          ),
+        }),
+      ];
+      return { deployment: created, outbox };
     });
 
-    await Promise.all([
-      this.controlQueue.add(
-        'provision',
-        {
-          commandId: creation.provisionCommandId,
-          deploymentId: creation.deployment.id,
-          commandType: 'PROVISION',
-        },
-        {
-          jobId: `provision-${creation.deployment.id}`,
-          attempts: 20,
-          backoff: { type: 'exponential', delay: 1000 },
-          removeOnComplete: true,
-          removeOnFail: false,
-        },
-      ),
-      this.controlQueue.add(
-        'install-ea',
-        {
-          commandId: creation.installCommandId,
-          deploymentId: creation.deployment.id,
-          commandType: 'INSTALL_EA',
-        },
-        {
-          jobId: `install-ea-${creation.deployment.id}`,
-          attempts: 20,
-          backoff: { type: 'exponential', delay: 1000 },
-          removeOnComplete: true,
-          removeOnFail: false,
-        },
-      ),
-    ]);
+    // Both commands are committed together with the records that deliver
+    // them, so a queue outage at this point only delays provisioning.
+    for (const record of creation.outbox) {
+      await this.publishOutbox(record);
+    }
 
     if (input.riskPolicyId) {
       const policy = await this.prisma.riskPolicy.findUnique({ where: { id: input.riskPolicyId } });
@@ -458,7 +479,7 @@ export class DeploymentsService {
 
     const rawKey = idempotencyKey ?? `${input.type.toLowerCase()}-${deploymentId}-${Date.now()}`;
 
-    const [command] = await this.prisma.$transaction(async (tx) => {
+    const [command, outbox] = await this.prisma.$transaction(async (tx) => {
       const currentDep = await tx.deployment.findUnique({
         where: { id: deploymentId },
         select: { controlPlaneEpoch: true, safetyEpoch: true, version: true },
@@ -505,18 +526,14 @@ export class DeploymentsService {
         },
       });
 
-      return [c];
+      const outbox = await tx.outboxMessage.create({
+        data: commandOutboxData(c.id, deploymentId, input.type, ADMITTED_COMMAND_JOB_OPTIONS),
+      });
+
+      return [c, outbox] as const;
     });
 
-    await this.controlQueue.add(
-      input.type.toLowerCase(),
-      { commandId: command.id, deploymentId, commandType: input.type },
-      {
-        jobId: rawKey,
-        removeOnComplete: true,
-        removeOnFail: false,
-      },
-    );
+    await this.publishOutbox(outbox);
 
     await this.auditSink.append({
       action: `DEPLOYMENT_COMMAND_${input.type}`,

@@ -14,7 +14,14 @@ import type { PrismaClient, EaArtifactStatus } from '@ruach/database' with {
   'resolution-mode': 'import',
 };
 import type { AuditSink } from '@ruach/audit';
+import { JsonLogger } from '@ruach/observability';
 import { DI_TOKENS } from '../common/di-tokens.js';
+import {
+  EA_SCAN_QUEUE_NAME,
+  publishOutboxRecord,
+  scanOutboxData,
+  toOutboxRecord,
+} from '../common/outbox.js';
 import type { CreateArtifactInput, CreateSettingsInput } from './dto/artifact.dto.js';
 import {
   normalizeFilename,
@@ -37,6 +44,8 @@ export class ArtifactsService {
     @Inject(DI_TOKENS.EA_SCAN_QUEUE) private readonly scanQueue: Queue,
     private readonly storageService: StorageService,
   ) {}
+
+  private readonly logger = new JsonLogger('ruach-api');
 
   public async createEx5Upload(userId: string, input: CreateArtifactInput, correlationId?: string) {
     const normalizedName = normalizeFilename(input.originalFilename);
@@ -281,7 +290,7 @@ export class ArtifactsService {
 
     await this.storageService.copyObject(artifact.storageKey, versionStorageKey);
 
-    const versionId = await this.prisma.$transaction(async (tx) => {
+    const { outbox } = await this.prisma.$transaction(async (tx) => {
       await tx.eaArtifact.update({
         where: { id: artifact.id },
         data: {
@@ -308,17 +317,21 @@ export class ArtifactsService {
           result: null,
         },
       });
-      return version.id;
+
+      const outbox = await tx.outboxMessage.create({
+        data: scanOutboxData(version.id, versionStorageKey, sha256),
+      });
+      return { versionId: version.id, outbox };
     });
 
-    await this.scanQueue.add(
-      'scan',
-      {
-        eaVersionId: versionId,
-        storageKey: versionStorageKey,
-        sha256,
-      },
-      { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+    // The scan request is committed together with the SCANNING transition, so
+    // a queue outage here only delays the scan: the worker's outbox relay
+    // republishes the row. The request itself has already succeeded.
+    await publishOutboxRecord(
+      this.prisma,
+      { [EA_SCAN_QUEUE_NAME]: this.scanQueue },
+      toOutboxRecord(outbox),
+      this.logger,
     );
 
     await this.auditSink.append({

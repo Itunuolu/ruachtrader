@@ -88,6 +88,18 @@ function ex5Harness(body: Buffer, owner = 'user-1', sameUserDuplicate = false) {
     },
     eaVersion: { create: jest.fn().mockResolvedValue({ id: 'version-1' }) },
     artifactScan: { create: jest.fn().mockResolvedValue({}) },
+    outboxMessage: {
+      create: jest.fn().mockResolvedValue({
+        id: 'outbox-1',
+        eventType: 'EA_VERSION_SCAN_REQUESTED',
+        queueName: 'ruach-ea-scan',
+        jobName: 'scan',
+        jobId: 'scan-version-1',
+        payload: { eaVersionId: 'version-1' },
+        jobOptions: {},
+      }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     $transaction: jest.fn().mockImplementation((fn) => fn(prisma)),
   } as unknown as PrismaClient;
   const audit = { append: jest.fn().mockResolvedValue('audit-1') } as AuditSink;
@@ -139,6 +151,54 @@ describe('EA artifact deduplication boundary', () => {
     expect(storage.copyObject).toHaveBeenCalled();
     expect(scanQueue.add).toHaveBeenCalled();
     expect((scanQueue.add as jest.Mock).mock.calls[0][0]).toBe('scan');
+  });
+});
+
+describe('EA scan delivery', () => {
+  it('records the scan request before anything is published', async () => {
+    const body = buildSyntheticEx5();
+    const { prisma, scanQueue, service } = ex5Harness(body, 'user-1');
+
+    await service.verifyEx5('user-1', 'artifact-1');
+
+    expect(prisma.outboxMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        aggregateType: 'EA_VERSION',
+        aggregateId: 'version-1',
+        eventType: 'EA_VERSION_SCAN_REQUESTED',
+        queueName: 'ruach-ea-scan',
+        jobName: 'scan',
+        jobId: 'scan-version-1',
+        payload: {
+          eaVersionId: 'version-1',
+          storageKey: expect.stringMatching(/^users\/user-1\//u),
+          sha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        },
+      }),
+    });
+    const [recorded] = (prisma.outboxMessage.create as jest.Mock).mock.invocationCallOrder;
+    const [published] = (scanQueue.add as jest.Mock).mock.invocationCallOrder;
+    expect(recorded ?? Number.MAX_SAFE_INTEGER).toBeLessThan(published ?? 0);
+    expect(prisma.outboxMessage.updateMany).toHaveBeenCalledWith({
+      where: { id: 'outbox-1', status: { in: ['PENDING', 'PUBLISHING'] } },
+      data: expect.objectContaining({ status: 'PUBLISHED' }),
+    });
+  });
+
+  it('keeps the upload verified when the queue is unreachable, leaving the record for the relay', async () => {
+    const body = buildSyntheticEx5();
+    const { prisma, audit, scanQueue, service } = ex5Harness(body, 'user-1');
+    (scanQueue.add as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('queue connection refused'), { code: 'ECONNREFUSED' }),
+    );
+
+    const result = await service.verifyEx5('user-1', 'artifact-1');
+
+    expect(result.status).toBe('SCANNING');
+    expect(prisma.outboxMessage.updateMany).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'EA_ARTIFACT_UPLOADED', outcome: 'SUCCEEDED' }),
+    );
   });
 });
 
