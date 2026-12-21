@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:ruachtrader_mobile/design_system.dart';
 import 'package:ruachtrader_mobile/models/deployment.dart';
+import 'package:ruachtrader_mobile/models/deployment_command.dart';
 import 'package:ruachtrader_mobile/providers/deployments_provider.dart';
 import 'package:ruachtrader_mobile/screens/active_deployment/active_deployment_screen.dart';
 import 'package:ruachtrader_mobile/screens/emergency_close/emergency_close_screen.dart';
@@ -17,17 +18,17 @@ const _restartRefused =
 /// Answers every control action with the server's refusal.
 class _RefusingApi extends MockApiService {
   @override
-  Future<void> closeAllPositions(String deploymentId) async {
+  Future<DeploymentCommand> closeAllPositions(String deploymentId) async {
     throw Exception(_gateMessage);
   }
 
   @override
-  Future<void> stopDeployment(String id) async {
+  Future<DeploymentCommand> stopDeployment(String id) async {
     throw Exception(_notRunning);
   }
 
   @override
-  Future<void> restartTerminal(String id) async {
+  Future<DeploymentCommand> restartTerminal(String id) async {
     throw Exception(_restartRefused);
   }
 
@@ -50,18 +51,33 @@ class _RefusingApi extends MockApiService {
   }
 }
 
+/// Accepts a restart and reports it finished.
 class _RestartAcceptedApi extends _RefusingApi {
   @override
-  Future<void> restartTerminal(String id) async {}
+  Future<DeploymentCommand> restartTerminal(String id) async =>
+      DeploymentCommand(
+        id: 'cmd-restart',
+        deploymentId: id,
+        commandType: 'RESTART_TERMINAL',
+        status: 'succeeded',
+      );
 }
 
 const _openLabel = 'open control';
 
-Widget _buildApp(ApiService api, {String route = '/active'}) {
+Widget _buildApp(
+  ApiService api, {
+  String route = '/active',
+  DeploymentsProvider Function(ApiService api)? createProvider,
+}) {
   return MultiProvider(
     providers: [
       Provider<ApiService>.value(value: api),
-      ChangeNotifierProvider(create: (_) => DeploymentsProvider(api)),
+      ChangeNotifierProvider(
+        create: (context) => (createProvider ?? DeploymentsProvider.new)(
+          context.read<ApiService>(),
+        ),
+      ),
     ],
     child: MaterialApp(
       theme: RuachTheme.light,
@@ -222,4 +238,173 @@ void main() {
       },
     );
   });
+
+  group('A command outcome comes only from the server', () {
+    const pending = 'has not confirmed it yet';
+    const confirmed = 'Restarting the terminal was confirmed by the terminal.';
+
+    testWidgets('an accepted command stays unconfirmed until it is final', (
+      WidgetTester tester,
+    ) async {
+      await _useLargeSurface(tester);
+      await tester.pumpWidget(
+        _buildApp(
+          _FollowedRestartApi([_restart('executing'), _restart('succeeded')]),
+        ),
+      );
+      await tester.tap(find.text(_openLabel));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Restart Terminal'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(pending), findsOneWidget);
+      expect(find.textContaining('confirmed by the terminal'), findsNothing);
+
+      // First read back: the terminal has the command but is not done.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.textContaining(pending), findsOneWidget);
+
+      // Second read back: the server reports the final state.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text(confirmed), findsOneWidget);
+      expect(find.textContaining(pending), findsNothing);
+    });
+
+    testWidgets('a failure is reported with the server explanation', (
+      WidgetTester tester,
+    ) async {
+      await _useLargeSurface(tester);
+      await tester.pumpWidget(
+        _buildApp(
+          _FollowedRestartApi([
+            _restart('failed', 'MT5 did not accept the restart'),
+          ]),
+        ),
+      );
+      await tester.tap(find.text(_openLabel));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Restart Terminal'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Restarting the terminal failed: MT5 did not accept the restart.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(confirmed), findsNothing);
+    });
+
+    testWidgets('a wait that runs out is reported as unconfirmed, not failed', (
+      WidgetTester tester,
+    ) async {
+      await _useLargeSurface(tester);
+      await tester.pumpWidget(
+        _buildApp(
+          // The server never moves the command on.
+          _FollowedRestartApi([_restart('created')]),
+          createProvider: (api) =>
+              DeploymentsProvider(api, commandReadLimit: 2),
+        ),
+      );
+      await tester.tap(find.text(_openLabel));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Restart Terminal'));
+      await tester.pumpAndSettle();
+
+      // First read: the command is still only requested.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.textContaining(pending), findsOneWidget);
+
+      // Second read: still nothing final, and that was the last read.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          'Restarting the terminal was requested, but the terminal has not '
+          'confirmed an outcome.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(confirmed), findsNothing);
+      expect(find.textContaining('failed'), findsNothing);
+    });
+
+    testWidgets('a shown outcome can be dismissed, an open request cannot', (
+      WidgetTester tester,
+    ) async {
+      await _useLargeSurface(tester);
+      await tester.pumpWidget(
+        _buildApp(_FollowedRestartApi([_restart('succeeded')])),
+      );
+      await tester.tap(find.text(_openLabel));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Restart Terminal'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(pending), findsOneWidget);
+      // An open request is still unconfirmed, so it cannot be waved away.
+      expect(find.widgetWithIcon(IconButton, Icons.close), findsNothing);
+
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text(confirmed), findsOneWidget);
+
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.close));
+      await tester.pumpAndSettle();
+
+      expect(find.text(confirmed), findsNothing);
+    });
+  });
+}
+
+DeploymentCommand _restart(String status, [String? errorMessage]) =>
+    DeploymentCommand(
+      id: 'cmd-1',
+      deploymentId: 'dep-1',
+      commandType: 'RESTART_TERMINAL',
+      status: status,
+      errorMessage: errorMessage,
+    );
+
+/// Admits a restart, then answers each read of it from a script whose last
+/// answer repeats.
+class _FollowedRestartApi extends MockApiService {
+  _FollowedRestartApi(this.readings);
+
+  final List<DeploymentCommand> readings;
+
+  @override
+  Future<DeploymentCommand> restartTerminal(String id) async =>
+      _restart('created');
+
+  @override
+  Future<DeploymentCommand> getCommand(
+    String deploymentId,
+    String commandId,
+  ) async => readings.length == 1 ? readings.first : readings.removeAt(0);
+
+  @override
+  Future<Deployment> getDeployment(String id) async => Deployment(
+    id: id,
+    status: 'running',
+    accountId: 'acct1',
+    accountLabel: 'Deriv Demo',
+    artifactId: 'ea1',
+    artifactName: 'GridScalper Pro',
+    symbol: 'EURUSD',
+    timeframe: 'H1',
+    terminalStatus: 'online',
+    eaStatus: 'running',
+    createdAt: DateTime.now().subtract(const Duration(days: 1)),
+    updatedAt: DateTime.now().subtract(const Duration(minutes: 1)),
+  );
 }

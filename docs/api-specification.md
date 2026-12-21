@@ -218,6 +218,8 @@ Until the deployment-scoped flow above exists, the API serves the same steps und
 
 Configuration input contains owned `tradingAccountId`, owned `riskPolicyId`, exact chart `symbol`, and supported chart `timeframe`. It pins the trading account's immutable broker-server configuration. The response labels symbol/timeframe as EA attachment metadata and warns that an arbitrary EA may trade any broker-permitted symbol; monitoring and risk are account-wide. It includes masked account/broker, artifact/settings SHA-256, compatibility profile, policy/formula version, chart metadata, and deployment version. It never starts automatically.
 
+As implemented, `POST /v1/deployments` takes `accountId`, `artifactId`, optional `versionId` and `setFileName`, `symbol` and `timeframe`, and nothing else: the input is strict. A deployment's risk policy cannot be referenced at creation because it does not exist yet; it is created for the deployment afterwards, by `POST /v1/deployments/{id}/risk-policy` or `POST /v1/risk/policies`, and until it exists nothing monitors the deployment. Creation queues `PROVISION` and `INSTALL_EA`; the deployment then rests in safe `STOPPED` and starts only on an explicit `START_EA`.
+
 ## 7. Risk policy endpoints
 
 | Method/path | Role | Purpose |
@@ -259,6 +261,8 @@ Command request includes `type`, type-specific `parameters`, expected deployment
 | `TERMINATE_DEPLOYMENT` | Acknowledgment that open positions may remain | Advances safety epoch, disables/stops EA, cancels pending orders, reconciles exposure, revokes leases, destroys manifest resources; unresolved pending orders or uncertain cleanup prohibit `TERMINATED` |
 
 The API does not accept arbitrary command names, local paths, shell text, MT5 scripts, URLs, credentials, DLL settings, or raw terminal configuration.
+
+Every command response — the `202` for an admitted command, its replay under the same `Idempotency-Key`, the command list, and the single-command lookup — carries only what a client needs to follow the command: `id`, `deploymentId`, `commandType`, `status`, `actorType`, the lifecycle timestamps (`issuedAt`, `notBefore`, `expiresAt`, `claimedAt`, `executingAt`, `outcomeUnknownAt`, `completedAt`, `createdAt`), `attemptCount`, `errorMessage`, and `correlationId`. The stored row also holds the agent-facing payload with its internal object keys, the signature and nonce that authenticate the command to the agent, the idempotency key, the claim lease, the epochs and fences, and the agent's raw result; none of that is returned to a client. A command's failure explanation is accepted from the agent only up to 500 characters.
 
 M7-C3 removes dual-demo attestation from the list of unimplemented activation guards.
 `START_EA` still fails closed after all available telemetry, risk, independent-safety,

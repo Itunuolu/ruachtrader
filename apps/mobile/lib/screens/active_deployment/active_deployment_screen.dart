@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../design_system.dart';
+import '../../models/deployment_command.dart';
 import '../../providers/deployments_provider.dart';
 
 class ActiveDeploymentScreen extends StatefulWidget {
@@ -50,6 +51,49 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
     );
   }
 
+  // The outcome of a command comes only from the server's record of it, read
+  // until it is final. Until then the request is described as unconfirmed, a
+  // wait that ran out is reported as exactly that, and nothing is inferred
+  // from the passage of time.
+  Widget _commandBanner(TrackedCommand tracked) {
+    final command = tracked.command;
+    final request = command.requestLabel;
+    final (String message, RuachBannerSeverity severity) = switch (tracked) {
+      TrackedCommand(waitingGaveUp: true) => (
+        '$request was requested, but the terminal has not confirmed an outcome. '
+            'Check the deployment status before assuming anything.',
+        RuachBannerSeverity.warning,
+      ),
+      TrackedCommand(command: DeploymentCommand(status: 'succeeded')) => (
+        '$request was confirmed by the terminal.',
+        RuachBannerSeverity.success,
+      ),
+      TrackedCommand(command: DeploymentCommand(status: 'failed')) => (
+        '$request failed: ${command.errorMessage ?? 'the terminal reported a failure'}.',
+        RuachBannerSeverity.error,
+      ),
+      TrackedCommand(command: DeploymentCommand(status: 'expired')) => (
+        '$request expired before it was run.',
+        RuachBannerSeverity.error,
+      ),
+      _ => (
+        '$request is requested. The terminal has not confirmed it yet.',
+        RuachBannerSeverity.warning,
+      ),
+    };
+    return RuachWarningBanner(
+      severity: severity,
+      message: message,
+      // An outcome stays until it is dismissed; an open request cannot be
+      // dismissed, because it is still unconfirmed.
+      onDismiss: tracked.isSettled
+          ? () => context.read<DeploymentsProvider>().dismissTrackedCommand(
+              command.deploymentId,
+            )
+          : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final deps = context.watch<DeploymentsProvider>();
@@ -63,6 +107,7 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
       );
     }
 
+    final tracked = deps.trackedCommand(d.id);
     final isOnline = d.terminalStatus == 'online';
     final isRunning = d.eaStatus == 'running';
     // Which controls to offer follows the server's own command rules: one
@@ -144,6 +189,10 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
               severity: RuachBannerSeverity.error,
               message: d.lastError!,
             ),
+          ],
+          if (tracked != null) ...[
+            const SizedBox(height: RuachSpacing.sm),
+            _commandBanner(tracked),
           ],
           const SizedBox(height: RuachSpacing.lg),
           // A terminated deployment keeps no terminal resources, so there is

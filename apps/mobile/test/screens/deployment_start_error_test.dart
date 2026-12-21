@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:ruachtrader_mobile/design_system.dart';
 import 'package:ruachtrader_mobile/models/deployment.dart';
+import 'package:ruachtrader_mobile/models/deployment_command.dart';
 import 'package:ruachtrader_mobile/providers/deployments_provider.dart';
 import 'package:ruachtrader_mobile/screens/active_deployment/active_deployment_screen.dart';
 import 'package:ruachtrader_mobile/services/api_service.dart';
@@ -34,7 +35,7 @@ class _FailingStartApi extends MockApiService {
   );
 
   @override
-  Future<void> startDeployment(String id) async {
+  Future<DeploymentCommand> startDeployment(String id) async {
     throw Exception(gateMessage);
   }
 }

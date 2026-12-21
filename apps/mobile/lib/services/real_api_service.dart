@@ -5,6 +5,7 @@ import '../models/user.dart';
 import '../models/trading_account.dart';
 import '../models/ea_artifact.dart';
 import '../models/deployment.dart';
+import '../models/deployment_command.dart';
 import '../models/risk_policy.dart';
 import '../models/dashboard_data.dart';
 import '../models/notification_item.dart';
@@ -709,51 +710,63 @@ class RealApiService implements ApiService {
   }
 
   @override
-  Future<void> startDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/start');
+  Future<DeploymentCommand> startDeployment(String id) =>
+      _admit('/v1/deployments/$id/start');
+
+  @override
+  Future<DeploymentCommand> stopDeployment(String id) =>
+      _admit('/v1/deployments/$id/stop');
+
+  @override
+  Future<DeploymentCommand> restartTerminal(String id) =>
+      _admit('/v1/deployments/$id/restart-terminal');
+
+  @override
+  Future<DeploymentCommand> disableAutomatedTrading(String id) =>
+      _admit('/v1/deployments/$id/disable-automated-trading');
+
+  @override
+  Future<DeploymentCommand> closePosition(
+    String deploymentId,
+    String positionId,
+  ) => _admit('/v1/deployments/$deploymentId/positions/$positionId/close');
+
+  @override
+  Future<DeploymentCommand> closeAllPositions(String deploymentId) =>
+      _admit('/v1/deployments/$deploymentId/positions/close-all');
+
+  @override
+  Future<DeploymentCommand> terminateDeployment(String id) =>
+      _admit('/v1/deployments/$id/terminate');
+
+  /// Admits a command and returns what the server recorded for it. A `202`
+  /// means the command was accepted for delivery, never that it ran: only
+  /// reading the command back until it is final says what the terminal did.
+  Future<DeploymentCommand> _admit(String path) async {
+    final resp = await _client.post(path);
     if (!resp.isSuccess) throw Exception(_err(resp));
+    return DeploymentCommand.fromJson(resp.data as Map<String, dynamic>);
   }
 
   @override
-  Future<void> stopDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/stop');
+  Future<List<DeploymentCommand>> getCommands(String deploymentId) async {
+    final resp = await _client.get('/v1/deployments/$deploymentId/commands');
     if (!resp.isSuccess) throw Exception(_err(resp));
+    return (_list(resp) ?? [])
+        .map((j) => DeploymentCommand.fromJson(j as Map<String, dynamic>))
+        .toList();
   }
 
   @override
-  Future<void> restartTerminal(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/restart-terminal');
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> disableAutomatedTrading(String id) async {
-    final resp = await _client.post(
-      '/v1/deployments/$id/disable-automated-trading',
+  Future<DeploymentCommand> getCommand(
+    String deploymentId,
+    String commandId,
+  ) async {
+    final resp = await _client.get(
+      '/v1/deployments/$deploymentId/commands/$commandId',
     );
     if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> closePosition(String deploymentId, String positionId) async {
-    final resp = await _client.post(
-      '/v1/deployments/$deploymentId/positions/$positionId/close',
-    );
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> closeAllPositions(String deploymentId) async {
-    final resp = await _client.post(
-      '/v1/deployments/$deploymentId/positions/close-all',
-    );
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> terminateDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/terminate');
-    if (!resp.isSuccess) throw Exception(_err(resp));
+    return DeploymentCommand.fromJson(resp.data as Map<String, dynamic>);
   }
 
   @override

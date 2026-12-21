@@ -2,6 +2,7 @@ import { TerminalService } from '../src/terminal/terminal.service';
 import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'import' };
 import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import' };
 import type { CredentialAccessService } from '../src/trading-accounts/credential-access.service';
+import { commandResultSchema } from '../src/terminal/dto/terminal.dto';
 
 function createMockPrisma(): PrismaClient {
   return {
@@ -455,5 +456,17 @@ describe('TerminalService demo boundaries', () => {
         data: expect.objectContaining({ status: 'EXECUTED', result: { automatedTrading: false } }),
       }),
     );
+  });
+});
+
+describe('Agent command result input', () => {
+  it('bounds the failure explanation that is shown to the trader', () => {
+    const explanation = (length: number) => ({
+      status: 'failed',
+      errorMessage: 'x'.repeat(length),
+    });
+
+    expect(commandResultSchema.safeParse(explanation(500)).success).toBe(true);
+    expect(commandResultSchema.safeParse(explanation(501)).success).toBe(false);
   });
 });

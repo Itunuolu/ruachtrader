@@ -13,6 +13,7 @@ import type {
   Prisma,
   DeploymentStatus,
   CommandStatus,
+  DeploymentCommand,
   RiskPolicyStatus,
   OutboxMessage,
 } from '@ruach/database' with {
@@ -64,6 +65,33 @@ function commandRefusalReasonCode(error: HttpException): string {
       : 'COMMAND_NOT_ADMISSIBLE';
   }
   return 'COMMAND_REFUSED';
+}
+
+// What a client may see about a command: its identity, its type, where it is
+// in its life, and the explanation of its outcome. The stored row also holds
+// what only the terminal agent and the control plane need: the payload with
+// its internal object keys, the signature and nonce that authenticate the
+// command to the agent, the idempotency key, the claim lease, the epochs and
+// fences, and the agent's raw result.
+function clientCommand(command: DeploymentCommand) {
+  return {
+    id: command.id,
+    deploymentId: command.deploymentId,
+    commandType: command.commandType,
+    status: command.status,
+    actorType: command.actorType,
+    issuedAt: command.issuedAt,
+    notBefore: command.notBefore,
+    expiresAt: command.expiresAt,
+    claimedAt: command.claimedAt,
+    executingAt: command.executingAt,
+    outcomeUnknownAt: command.outcomeUnknownAt,
+    completedAt: command.completedAt,
+    createdAt: command.createdAt,
+    attemptCount: command.attemptCount,
+    errorMessage: command.errorMessage,
+    correlationId: command.correlationId,
+  };
 }
 
 const COMMAND_STATE_PRECONDITIONS: Record<string, DeploymentStatus[]> = {
@@ -276,16 +304,6 @@ export class DeploymentsService {
       await this.publishOutbox(record);
     }
 
-    if (input.riskPolicyId) {
-      const policy = await this.prisma.riskPolicy.findUnique({ where: { id: input.riskPolicyId } });
-      if (policy && policy.deploymentId === null) {
-        await this.prisma.riskPolicy.update({
-          where: { id: input.riskPolicyId },
-          data: { deploymentId: creation.deployment.id },
-        });
-      }
-    }
-
     await this.auditSink.append({
       action: 'DEPLOYMENT_CREATED',
       actorType: 'USER',
@@ -473,7 +491,7 @@ export class DeploymentsService {
         if (existing.deploymentId !== deploymentId) {
           throw new ConflictException('Idempotency key reused for a different deployment');
         }
-        return existing;
+        return clientCommand(existing);
       }
     }
 
@@ -550,16 +568,17 @@ export class DeploymentsService {
       },
     });
 
-    return command;
+    return clientCommand(command);
   }
 
   public async getCommands(userId: string, deploymentId: string) {
     await this.findById(userId, deploymentId);
-    return this.prisma.deploymentCommand.findMany({
+    const commands = await this.prisma.deploymentCommand.findMany({
       where: { deploymentId },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+    return commands.map(clientCommand);
   }
 
   public async getCommand(userId: string, deploymentId: string, commandId: string) {
@@ -570,7 +589,7 @@ export class DeploymentsService {
     if (!cmd || cmd.deploymentId !== deploymentId) {
       throw new NotFoundException('Command not found');
     }
-    return cmd;
+    return clientCommand(cmd);
   }
 
   public async getEvents(userId: string, deploymentId: string) {

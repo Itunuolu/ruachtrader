@@ -30,7 +30,9 @@ export type HeartbeatInput = z.infer<typeof heartbeatSchema>;
 export const commandResultSchema = z.object({
   status: z.enum(['completed', 'failed', 'expired', 'executing', 'outcome_unknown']),
   output: z.record(z.string(), z.unknown()).optional(),
-  errorMessage: z.string().optional(),
+  // Shown to the trader as the explanation of a failed command, so it is a
+  // short classification rather than an unbounded dump.
+  errorMessage: z.string().max(500).optional(),
 });
 
 export type CommandResultInput = z.infer<typeof commandResultSchema>;

@@ -3,7 +3,10 @@ import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'i
 import type { Queue } from 'bullmq';
 import { DeploymentsService } from '../src/deployments/deployments.service';
 import type { AdmitCommandInput } from '../src/deployments/dto/admit-command.dto';
-import type { CreateDeploymentInput } from '../src/deployments/dto/create-deployment.dto';
+import {
+  createDeploymentSchema,
+  type CreateDeploymentInput,
+} from '../src/deployments/dto/create-deployment.dto';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const deploymentId = '22222222-2222-4222-8222-222222222222';
@@ -25,7 +28,7 @@ function createHarness() {
   };
   const prisma = {
     deployment: { findUnique: jest.fn() },
-    deploymentCommand: { create: jest.fn(), findUnique: jest.fn() },
+    deploymentCommand: { create: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
     terminalInstance: { findFirst: jest.fn() },
     riskIncident: { count: jest.fn().mockResolvedValue(0) },
     tradingAccount: { findUnique: jest.fn() },
@@ -374,7 +377,7 @@ describe('DeploymentsService per-action control routes', () => {
 
     const command = await service.restartTerminal(userId, deploymentId, 'retry-key');
 
-    expect(command).toBe(original);
+    expect(command).toMatchObject({ id: commandId, commandType: 'RESTART_TERMINAL' });
     expect(prisma.deploymentCommand.findUnique).toHaveBeenCalledWith({
       where: { idempotencyKeyHash: 'retry-key' },
     });
@@ -520,5 +523,186 @@ describe('DeploymentsService outbox delivery', () => {
       }),
     });
     expect(queue.add).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('What a client is told about a command', () => {
+  const issuedAt = new Date('2026-12-21T10:00:00.000Z');
+  const claimedAt = new Date('2026-12-21T10:00:02.000Z');
+  const completedAt = new Date('2026-12-21T10:00:05.000Z');
+  const correlationId = '55555555-5555-4555-8555-555555555555';
+
+  // A row as the database stores it, carrying everything the agent and the
+  // control plane need.
+  const storedCommand = {
+    id: commandId,
+    deploymentId,
+    terminalInstanceId,
+    actorType: 'USER',
+    actorUserId: userId,
+    commandType: 'INSTALL_EA',
+    status: 'SUCCEEDED',
+    payload: {
+      eaStorageKey: `users/${userId}/artifacts/66666666-6666-4666-8666-666666666666.ex5`,
+      settingsStorageKey: `users/${userId}/artifacts/settings.set`,
+    },
+    payloadSchemaVersion: 1,
+    idempotencyScope: `INSTALL_EA:${deploymentId}`,
+    idempotencyKeyHash: `install-ea-${deploymentId}`,
+    signature: 'a'.repeat(64),
+    signatureAlgorithm: 'HMAC-SHA256',
+    signingKeyId: 'key-1',
+    nonce: 'nonce-1',
+    controlPlaneEpoch: 7,
+    safetyEpoch: 9,
+    executionFence: 3,
+    brokerEffectIntentDigest: 'b'.repeat(64),
+    issuedAt,
+    notBefore: null,
+    expiresAt: new Date('2026-12-21T11:00:00.000Z'),
+    claimOwnerId: 'agent-1',
+    claimLeaseExpiresAt: new Date('2026-12-21T10:00:30.000Z'),
+    claimedAt,
+    executingAt: claimedAt,
+    outcomeUnknownAt: null,
+    completedAt,
+    result: { connected: true, accountLogin: 12345678 },
+    resultSafe: null,
+    resultDigest: 'c'.repeat(64),
+    errorMessage: null,
+    attemptCount: 1,
+    correlationId,
+    version: 1,
+    createdAt: issuedAt,
+  };
+
+  const clientView = {
+    id: commandId,
+    deploymentId,
+    commandType: 'INSTALL_EA',
+    status: 'SUCCEEDED',
+    actorType: 'USER',
+    issuedAt,
+    notBefore: null,
+    expiresAt: new Date('2026-12-21T11:00:00.000Z'),
+    claimedAt,
+    executingAt: claimedAt,
+    outcomeUnknownAt: null,
+    completedAt,
+    createdAt: issuedAt,
+    attemptCount: 1,
+    errorMessage: null,
+    correlationId,
+  };
+
+  it('leaves out what only the agent and the control plane need', async () => {
+    const { tx, prisma, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    tx.deployment.findUnique.mockResolvedValue(currentEpochs());
+    tx.deploymentCommand.create.mockResolvedValue(storedCommand);
+
+    const command = await service.restartTerminal(userId, deploymentId);
+
+    // Exact equality: anything else on the row would fail this.
+    expect(command).toEqual(clientView);
+    const serialized = JSON.stringify(command);
+    for (const internal of [
+      'payload',
+      'StorageKey',
+      'signature',
+      'nonce',
+      'idempotency',
+      'claimOwner',
+      'Epoch',
+      'Fence',
+      '"result"',
+      'accountLogin',
+    ]) {
+      expect(serialized).not.toContain(internal);
+    }
+  });
+
+  it('is the same for a command replayed under its Idempotency-Key', async () => {
+    const { tx, prisma, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    (prisma.deploymentCommand.findUnique as jest.Mock).mockResolvedValue(storedCommand);
+
+    const command = await service.restartTerminal(userId, deploymentId, 'retry-key');
+
+    expect(command).toEqual(clientView);
+    expect(tx.deploymentCommand.create).not.toHaveBeenCalled();
+  });
+
+  it('carries the explanation of a failure to the client', async () => {
+    const { tx, prisma, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    tx.deployment.findUnique.mockResolvedValue(currentEpochs());
+    tx.deploymentCommand.create.mockResolvedValue({
+      ...storedCommand,
+      status: 'FAILED',
+      errorMessage: 'Terminal did not provide a verified demo connection result',
+    });
+
+    const command = await service.restartTerminal(userId, deploymentId);
+
+    expect(command).toMatchObject({
+      status: 'FAILED',
+      errorMessage: 'Terminal did not provide a verified demo connection result',
+    });
+  });
+
+  it('is used by the command list and the single-command lookup', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    (prisma.deploymentCommand.findMany as jest.Mock).mockResolvedValue([storedCommand]);
+    (prisma.deploymentCommand.findUnique as jest.Mock).mockResolvedValue(storedCommand);
+
+    const listed = await service.getCommands(userId, deploymentId);
+    const single = await service.getCommand(userId, deploymentId, commandId);
+
+    expect(listed).toEqual([clientView]);
+    expect(single).toEqual(clientView);
+    expect(prisma.deploymentCommand.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { deploymentId } }),
+    );
+  });
+
+  it('still refuses a command that belongs to another deployment', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(ownedDeployment('STOPPED'));
+    (prisma.deploymentCommand.findUnique as jest.Mock).mockResolvedValue({
+      ...storedCommand,
+      deploymentId: '77777777-7777-4777-8777-777777777777',
+    });
+
+    await expect(service.getCommand(userId, deploymentId, commandId)).rejects.toThrow(
+      'Command not found',
+    );
+  });
+});
+
+describe('Deployment creation input', () => {
+  const valid = {
+    accountId: '11111111-1111-4111-8111-111111111111',
+    artifactId: '88888888-8888-4888-8888-888888888888',
+  };
+
+  it('accepts an account and an EA on their own', () => {
+    expect(createDeploymentSchema.safeParse(valid).success).toBe(true);
+  });
+
+  it('refuses a risk policy reference, because none is applied at creation', () => {
+    const parsed = createDeploymentSchema.safeParse({ ...valid, riskPolicyId: commandId });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('refuses limits, which belong to the policy created for the deployment afterwards', () => {
+    expect(createDeploymentSchema.safeParse({ ...valid, maxDailyLoss: '500.00' }).success).toBe(
+      false,
+    );
+    expect(createDeploymentSchema.safeParse({ ...valid, maxDrawdown: '15.00' }).success).toBe(
+      false,
+    );
   });
 });

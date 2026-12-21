@@ -877,6 +877,122 @@ void main() {
       },
     );
   });
+
+  group('Commands', () {
+    // A command exactly as the API lets a client see it.
+    const admitted = {
+      'id': 'cmd-1',
+      'deploymentId': 'dep-1',
+      'commandType': 'RESTART_TERMINAL',
+      'status': 'CREATED',
+      'actorType': 'USER',
+      'issuedAt': '2026-12-21T10:00:00.000Z',
+      'notBefore': null,
+      'expiresAt': '2026-12-21T11:00:00.000Z',
+      'claimedAt': null,
+      'executingAt': null,
+      'outcomeUnknownAt': null,
+      'completedAt': null,
+      'createdAt': '2026-12-21T10:00:00.000Z',
+      'attemptCount': 0,
+      'errorMessage': null,
+      'correlationId': '55555555-5555-4555-8555-555555555555',
+    };
+
+    RealApiService serviceWith(Object Function(http.Request request) respond) {
+      return RealApiService(
+        client: ApiClient(
+          baseUrl: 'http://test.local',
+          client: MockClient((request) async {
+            return http.Response(jsonEncode(respond(request)), 202);
+          }),
+        ),
+        storage: SecureStorageService(),
+      );
+    }
+
+    test(
+      'a control action answers with the command the server admitted',
+      () async {
+        final requested = <String>[];
+        final service = serviceWith((request) {
+          requested.add('${request.method} ${request.url.path}');
+          return admitted;
+        });
+
+        final command = await service.stopDeployment('dep-1');
+
+        expect(requested, ['POST /v1/deployments/dep-1/stop']);
+        expect(command.id, 'cmd-1');
+        expect(command.commandType, 'RESTART_TERMINAL');
+        expect(command.status, 'created');
+        expect(command.isFinal, isFalse);
+        expect(command.expiresAt, DateTime.parse('2026-12-21T11:00:00.000Z'));
+        expect(command.requestLabel, 'Restarting the terminal');
+      },
+    );
+
+    test(
+      'commands are read back, newest first, with their explanation',
+      () async {
+        final service = serviceWith(
+          (request) => switch (request.url.path) {
+            '/v1/deployments/dep-1/commands' => [
+              admitted,
+              {...admitted, 'id': 'cmd-0', 'commandType': 'START_EA'},
+            ],
+            '/v1/deployments/dep-1/commands/cmd-1' => {
+              ...admitted,
+              'status': 'FAILED',
+              'errorMessage': 'MT5 did not accept the restart',
+              'completedAt': '2026-12-21T10:00:05.000Z',
+            },
+            _ => <Object>[],
+          },
+        );
+
+        final commands = await service.getCommands('dep-1');
+        final command = await service.getCommand('dep-1', 'cmd-1');
+
+        expect(commands.map((c) => c.commandType), [
+          'RESTART_TERMINAL',
+          'START_EA',
+        ]);
+        expect(command.status, 'failed');
+        expect(command.isFinal, isTrue);
+        expect(command.errorMessage, 'MT5 did not accept the restart');
+        expect(command.completedAt, DateTime.parse('2026-12-21T10:00:05.000Z'));
+      },
+    );
+
+    test('a refused command throws the reason the server gave', () async {
+      final service = RealApiService(
+        client: ApiClient(
+          baseUrl: 'http://test.local',
+          client: MockClient(
+            (request) async => http.Response(
+              jsonEncode({
+                'error': {'message': 'EA is not running'},
+              }),
+              409,
+            ),
+          ),
+        ),
+        storage: SecureStorageService(),
+      );
+
+      await expectLater(
+        service.stopDeployment('dep-1'),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('EA is not running'),
+          ),
+        ),
+      );
+    });
+  });
 }
 
 Map<String, dynamic> _chartResult() => {
