@@ -1,6 +1,20 @@
 # RuachTrader mobile
 
-Android-only Flutter shell for the RuachTrader demo-account MVP.
+Android-only Flutter app for the RuachTrader demo-account MVP.
 
-Milestone 1 intentionally contains no authentication, device registration,
-broker connectivity, artifact upload, terminal control, or trading behavior.
+The app is wired to the real API through `RealApiService`: passwordless
+device-workspace sign-in, Deriv-Demo account registration, EA upload and scan
+status, the deployment wizard and deployment controls, account metrics,
+positions, orders, trade history, risk incidents, notifications and the AI chart
+scanner. `MockApiService` in `lib/services/api_service.dart` is an in-memory
+fake used only by tests.
+
+Not finished: the deployment wizard does not yet create a risk policy, its
+`.set` step is a placeholder, the deployment progress screen advances on timers
+rather than on server events, and the websocket and notification services are
+local stand-ins. Starting an EA is refused by the server's M7 activation gate.
+
+Run `flutter pub get --enforce-lockfile`, `flutter analyze` and `flutter test`
+from this directory. On a device or emulator the app reaches the local API
+through `adb reverse tcp:3001 tcp:3001`; override the API base URL with
+`--dart-define=API_BASE_URL=...`.

@@ -101,7 +101,7 @@ Do not claim that a check passed unless it was run successfully. If a required c
 
 ## Build and test commands
 
-The repository is scaffolded. All commands below are verified and authoritative. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
+All commands below are verified and authoritative. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
 
 Unless a subsection says otherwise, run commands from the repository root.
 
@@ -161,8 +161,12 @@ npm run build --workspace @ruach/api
 npm run test --workspace @ruach/api
 ```
 
-The API's only explicitly public M1 endpoints are `GET /health/live` and
-`GET /health/ready`.
+The explicitly public API endpoints are `GET /health/live`, `GET /health/ready`,
+and seven unauthenticated identity routes under `/v1/auth`: `device-workspaces`,
+`registrations`, `email-verifications`, `login`, `refresh`,
+`password-reset-requests`, and `password-resets`. Every other route requires
+authentication. A new public endpoint must be added here and in
+`docs/api-specification.md` in the same change.
 
 ### BullMQ workers
 
@@ -185,7 +189,8 @@ npm run db:seed
 ```
 
 `db:test:setup` rejects non-local URLs and database names that do not end in
-`_test`. No product models or migrations exist in Milestone 1.
+`_test`. Product models and migrations live in `packages/database/prisma`; run
+`npm run db:generate` after changing the schema.
 
 ### Jest and Playwright
 
@@ -194,8 +199,11 @@ npm run test:node
 npm run test --workspace @ruach/e2e
 ```
 
-The Playwright M1 smoke test does not launch a browser. Install browser binaries
-only when an approved browser-based test is added.
+Without `RUN_INTEGRATION_TESTS=true`, Playwright runs only
+`tests/e2e/tests/foundation.spec.ts` and does not launch a browser. With it set,
+the API specs run against a live stack on `http://localhost:3001`, and
+`admin-dashboard.spec.ts` drives Chromium against the admin dashboard on
+`http://localhost:4000` unless the `E2E_*` staff credentials are unset.
 
 ### Flutter Android application
 
@@ -226,7 +234,7 @@ python -m compileall -q agents
 python -m pytest agents
 ```
 
-Run foundation processes only when their health ports are free:
+Run the agent processes only when their health ports are free:
 
 ```powershell
 python -m ruach_terminal_agent

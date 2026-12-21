@@ -1,19 +1,20 @@
 # RuachTrader
 
-RuachTrader is a demo-only, mobile-controlled platform for operating a trader-owned compiled MetaTrader 5 Expert Advisor. This repository currently contains the approved architecture and the Milestone 1 engineering foundation only. It does not contain authentication, broker connectivity, EA upload, terminal control, or trading behavior.
+RuachTrader is a demo-only, mobile-controlled platform for operating a trader-owned compiled MetaTrader 5 Expert Advisor. The repository holds the approved architecture and an implementation of the demo-account MVP up to the M7 activation gate: device-bound identity, Deriv-Demo account registration with dual demo attestation, private EA upload with validation and malware scanning, deployment and signed command admission, supervisory risk evaluation, in-app notifications, the Python terminal agent and host-control service, and the approved AI chart scanner. Starting an EA is refused until release evidence is approved (see `docs/deriv-demo-verification-runbook.md`).
 
 ## Repository layout
 
-- `apps/mobile`: Flutter Android application shell.
-- `apps/admin`: Next.js administration dashboard shell.
-- `services/api`: NestJS API with explicitly public minimal health endpoints.
-- `services/worker`: BullMQ control-worker shell; no product jobs are accepted.
-- `services/notification-worker`: BullMQ notification-worker shell; no notification delivery is implemented.
-- `agents/terminal-agent`: Non-admin Python terminal-agent shell.
-- `agents/simulated-terminal-agent`: Safe simulated terminal-agent shell.
-- `agents/host-control-service`: Separate privileged-boundary shell with no host operations.
-- `packages`: Shared contracts, database, configuration, observability, and security-domain abstractions.
+- `apps/mobile`: Flutter Android application, wired to the API across sign-in, EA upload and scan status, the deployment wizard and controls, accounts, positions, orders, history, risk incidents, notifications and the chart scanner.
+- `apps/admin`: Next.js administration dashboard. Staff sign-in goes through the API; its pages are not yet wired to live data.
+- `services/api`: NestJS API. REST under `/v1` with JWT sessions, ownership checks and audited sensitive actions, plus machine-authenticated routes for terminal agents and the independent demo verifier.
+- `services/worker`: BullMQ control worker for artifact scanning (ClamAV), command signing and dispatch, claim-lease recovery and risk evaluation.
+- `services/notification-worker`: BullMQ notification worker. In-app notifications are delivered; push and email are not implemented.
+- `agents/terminal-agent`: Non-admin Python terminal agent for Windows hosts: verifies signed commands, provisions a portable MT5 terminal, installs the EA, and reports signed telemetry and demo attestations.
+- `agents/simulated-terminal-agent`: The same command loop against a fake MT5 adapter. It never contacts a broker.
+- `agents/host-control-service`: Privileged Windows service behind a named pipe: runtime manifest, signed safety leases and the independent safety guard.
+- `packages`: Shared contracts, database, audit, encryption, malware scanner, risk engine, configuration and observability.
 - `docs`: Approved product, architecture, security, delivery, and operations documents.
+- `infrastructure`: Terraform definitions for an AWS staging environment.
 
 ## Prerequisites
 
@@ -81,7 +82,7 @@ npm run dev:notification-worker
 .\.venv\Scripts\python -m ruach_simulated_terminal_agent
 ```
 
-Only health/foundation behavior exists. The worker queues reject unknown jobs by design.
+The API and workers read `.env` and need the local infrastructure below. The agents take their own configuration, and the terminal agent additionally needs a Windows host with MT5 installed.
 
 ## Required checks
 
@@ -103,5 +104,6 @@ npm run infra:validate
 - Use synthetic data and MT5 demo accounts only.
 - No real broker endpoint or credential belongs in any environment.
 - Do not add authentication or EA behavior before its approved milestone.
+- Starting an EA is refused twice on purpose: by the API's M7 activation gate and again by host-control. Do not bypass either; opening the gate is a separately approved decision.
 - Health responses contain no dependency, host, version, credential, or environment details.
 - Structured logs use redaction and correlation IDs; they are not audit events.
