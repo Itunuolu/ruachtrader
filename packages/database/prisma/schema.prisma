@@ -1143,6 +1143,10 @@ model RiskIncident {
   policyId          String             @db.Uuid
   deploymentId      String             @db.Uuid
   accountSnapshotId String?            @db.Uuid
+  /// "<policyId>:<incidentType>" while the incident is open, acknowledged or
+  /// escalated, so the database allows one active incident per policy and
+  /// rule. Cleared when it is resolved or dismissed.
+  activeKey         String?            @unique
   incidentType      String
   severity          RiskSeverity       @default(HIGH)
   status            RiskIncidentStatus @default(OPEN)

@@ -1,6 +1,7 @@
 import { type Queue } from 'bullmq';
 import type { AuditSink } from '@ruach/audit';
 import type { CommandStatus, OutboxMessage, PrismaClient, RiskActionType } from '@ruach/database';
+import { riskIncidentActiveKey } from '@ruach/database';
 import { type NotificationType } from '@ruach/notifications';
 import { JsonLogger } from '@ruach/observability';
 import {
@@ -284,6 +285,11 @@ export async function processRiskEvaluation(
     message: string;
   }> = [];
   const transactionResult = await prisma.$transaction(async (tx) => {
+    // Containment for one policy runs one at a time. Two evaluations that
+    // both found the same violation would otherwise both look, both find no
+    // incident, and both create one; the database refuses the second, which
+    // would fail the whole containment. The lock orders them instead.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${policy.id}))`;
     const evaluation = await tx.riskEvaluation.create({
       data: {
         policyId,
@@ -371,13 +377,9 @@ export async function processRiskEvaluation(
 
     let primaryIncidentId: string | null = null;
     for (const violation of violations) {
-      let incident = await tx.riskIncident.findFirst({
-        where: {
-          policyId,
-          incidentType: violation.rule,
-          status: { in: ['OPEN', 'ACKNOWLEDGED', 'ESCALATED'] },
-        },
-      });
+      // The active key is what the database keeps unique per policy and rule.
+      const activeKey = riskIncidentActiveKey(policyId, violation.rule);
+      let incident = await tx.riskIncident.findUnique({ where: { activeKey } });
       if (incident === null) {
         incident = await tx.riskIncident.create({
           data: {
@@ -389,6 +391,7 @@ export async function processRiskEvaluation(
             status: 'OPEN',
             message: violation.message,
             details: JSON.parse(JSON.stringify(violation)) as never,
+            activeKey,
           },
         });
         newIncidents.push({

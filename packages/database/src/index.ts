@@ -102,3 +102,13 @@ export function createTestPrismaClient(): PrismaClient {
 
 export const DATABASE_SCHEMA_STATUS = 'foundation-empty' as const;
 export type DatabaseSchemaStatus = typeof DATABASE_SCHEMA_STATUS;
+
+/**
+ * The key the database keeps unique while a risk incident is open, acknowledged
+ * or escalated, so a policy has at most one active incident per rule. It is
+ * cleared when the incident is resolved. Matches the migration that backfilled
+ * existing incidents, 20261221130000_add_risk_incident_active_key.
+ */
+export function riskIncidentActiveKey(policyId: string, incidentType: string): string {
+  return `${policyId}:${incidentType}`;
+}

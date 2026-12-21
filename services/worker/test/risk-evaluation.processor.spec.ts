@@ -85,7 +85,7 @@ function createHarness() {
     },
     terminalInstance: { updateMany: operation() },
     riskIncident: {
-      findFirst: operation(),
+      findUnique: operation(),
       create: operation(),
     },
     deploymentCommand: {
@@ -100,6 +100,8 @@ function createHarness() {
       updateMany: operation().mockResolvedValue({ count: 1 }),
     },
     $transaction: transaction,
+    $executeRaw:
+      jest.fn<(strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>>(),
   };
   outboxCreate.mockImplementation(async (rawInput: unknown) => {
     const input = rawInput as { data: Record<string, unknown> };
@@ -208,7 +210,7 @@ describe('trusted risk evaluation and containment', () => {
     });
     harness.prisma.terminalInstance.updateMany.mockResolvedValue({ count: 1 });
     harness.prisma.deployment.updateMany.mockResolvedValue({ count: 1 });
-    harness.prisma.riskIncident.findFirst.mockResolvedValue(null);
+    harness.prisma.riskIncident.findUnique.mockResolvedValue(null);
     let incident = 0;
     harness.prisma.riskIncident.create.mockImplementation(async () => {
       incident += 1;
@@ -237,6 +239,20 @@ describe('trusted risk evaluation and containment', () => {
         safetyEpoch: { increment: 1 },
       }),
     });
+    // Containment for one policy is serialized before anything is written,
+    // and an incident is found or opened by the key the database keeps unique.
+    expect(harness.prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(harness.prisma.$executeRaw).toHaveBeenCalledWith(expect.anything(), POLICY_ID);
+    expect(harness.prisma.riskIncident.findUnique).toHaveBeenCalledWith({
+      where: { activeKey: expect.stringMatching(new RegExp(`^${POLICY_ID}:`, 'u')) },
+    });
+    expect(harness.prisma.riskIncident.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          activeKey: expect.stringMatching(new RegExp(`^${POLICY_ID}:`, 'u')),
+        }),
+      }),
+    );
     expect(harness.prisma.deploymentCommand.create).toHaveBeenCalledTimes(3);
     expect(
       harness.prisma.deploymentCommand.create.mock.calls.map(
@@ -272,6 +288,32 @@ describe('trusted risk evaluation and containment', () => {
     expect(harness.notifications.add).toHaveBeenCalled();
   });
 
+  it('joins the incident another evaluation already opened for the same rule', async () => {
+    const harness = createHarness();
+    harness.prisma.riskPolicy.findUnique.mockResolvedValue(policy());
+    harness.prisma.deployment.findUnique
+      .mockResolvedValueOnce(trustedDeployment())
+      .mockResolvedValueOnce({
+        safetyEpoch: 8,
+        controlPlaneEpoch: 4,
+        terminalInstanceId: TERMINAL_ID,
+      });
+    harness.prisma.accountSnapshot.findFirst.mockResolvedValue(null);
+    harness.prisma.riskEvaluation.findUnique.mockResolvedValue(null);
+    harness.prisma.riskEvaluation.create.mockResolvedValue({
+      id: '66666666-6666-4666-8666-666666666666',
+    });
+    harness.prisma.terminalInstance.updateMany.mockResolvedValue({ count: 1 });
+    harness.prisma.deployment.updateMany.mockResolvedValue({ count: 1 });
+    harness.prisma.deploymentCommand.create.mockResolvedValue({ id: 'command-1' });
+    harness.prisma.riskIncident.findUnique.mockResolvedValue({ id: 'incident-existing' });
+
+    await run(harness);
+
+    // One active incident per policy and rule, whatever evaluation finds it.
+    expect(harness.prisma.riskIncident.create).not.toHaveBeenCalled();
+    expect(harness.notifications.add).not.toHaveBeenCalled();
+  });
   it('still publishes containment when the control queue is unreachable', async () => {
     const harness = createHarness();
     harness.prisma.riskPolicy.findUnique.mockResolvedValue(policy());
@@ -289,7 +331,7 @@ describe('trusted risk evaluation and containment', () => {
     });
     harness.prisma.terminalInstance.updateMany.mockResolvedValue({ count: 1 });
     harness.prisma.deployment.updateMany.mockResolvedValue({ count: 1 });
-    harness.prisma.riskIncident.findFirst.mockResolvedValue(null);
+    harness.prisma.riskIncident.findUnique.mockResolvedValue(null);
     harness.prisma.riskIncident.create.mockResolvedValue({ id: 'incident-1' });
     harness.prisma.deploymentCommand.create.mockResolvedValue({ id: 'command-1' });
     harness.control.add.mockRejectedValue(

@@ -9,6 +9,10 @@ import { processRiskEvaluation, type RiskEvaluationJobData } from './risk-evalua
 import { processControlJob, type ControlJobData } from './control.processor.js';
 import { processLeaseRecovery } from './lease-recovery.processor.js';
 import { OUTBOX_RELAY_INTERVAL_MS, processOutbox } from './outbox-relay.processor.js';
+import {
+  AUDIT_VERIFY_INTERVAL_MS,
+  processAuditVerification,
+} from './audit-verification.processor.js';
 import { getPrismaClient } from '@ruach/database';
 import { PrismaAuditSink } from '@ruach/audit';
 
@@ -138,6 +142,27 @@ async function bootstrap(): Promise<void> {
 
   const outboxRelayInterval = setInterval(scheduleOutboxRelay, OUTBOX_RELAY_INTERVAL_MS);
 
+  // The database refuses changes to audit events. This notices a change made
+  // around it.
+  const scheduleAuditVerification = async (): Promise<void> => {
+    try {
+      await processAuditVerification(
+        prisma,
+        auditSink,
+        logger,
+        Buffer.from(environment.AUDIT_INTEGRITY_KEY, 'utf8'),
+      );
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      logger.error('audit_verification_failed', { error: msg });
+    }
+  };
+
+  const auditVerificationInterval = setInterval(
+    scheduleAuditVerification,
+    AUDIT_VERIFY_INTERVAL_MS,
+  );
+
   const healthServer = createFoundationHealthServer({
     host: environment.HEALTH_HOST,
     port: environment.WORKER_PORT,
@@ -171,6 +196,7 @@ async function bootstrap(): Promise<void> {
     clearInterval(scheduleInterval);
     clearInterval(leaseRecoveryInterval);
     clearInterval(outboxRelayInterval);
+    clearInterval(auditVerificationInterval);
     healthServer.close();
     await controlWorker.close();
     await scanWorker.close();

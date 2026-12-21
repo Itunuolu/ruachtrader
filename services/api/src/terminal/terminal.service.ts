@@ -1305,6 +1305,9 @@ export class TerminalService {
             resolvedAt: receivedAt,
             resolvedBy: reconciliation.requestedBy,
             version: { increment: 1 },
+            // Releases the per-policy-and-rule key, so a later breach of the
+            // same rule opens a new incident instead of joining this one.
+            activeKey: null,
           },
         });
         const stopped = await tx.deployment.updateMany({

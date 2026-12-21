@@ -391,6 +391,8 @@ Values are provisional and require security/load approval. Limits combine actor,
 | Agent heartbeat/snapshot | Cadence-specific envelope plus burst tolerance | Host certificate/assignment and sequence required |
 | Staff search/mutation | Low bounded limits plus anomaly alerts | Every privileged access audited |
 
+Implemented so far: the public identity routes keep a limit of 300 requests per 15 minutes per address. Every route that admits a command is limited per signed-in trader to 30 requests a minute, in two budgets, so that starting something can never use up the budget for stopping it; asking for an upload URL is limited to 10 an hour. A signed-in trader is counted as themselves, never as their address. The counters live in the memory of each API instance, so behind several instances the effective limit is that multiple; a store shared by the instances, and the remaining rows above, are not implemented.
+
 ## 15. Contract acceptance criteria
 
 - The only public endpoints are explicitly listed; every other route has role plus ownership/assignment enforcement.

@@ -19,6 +19,7 @@ import {
   type CurrentUser as CurrentUserType,
 } from '../auth/current-user.decorator.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { CommandRateLimit, SafetyControlRateLimit } from '../common/rate-limits.js';
 import { createDeploymentSchema, type CreateDeploymentInput } from './dto/create-deployment.dto.js';
 import { admitCommandSchema, type AdmitCommandInput } from './dto/admit-command.dto.js';
 import {
@@ -54,6 +55,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/commands')
+  @CommandRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async admitCommand(
     @CurrentUser() user: CurrentUserType,
@@ -87,6 +89,7 @@ export class DeploymentsController {
   // POST :id/commands, honours the same optional Idempotency-Key, and answers
   // 202 with the admitted command or the refusal that stopped admission.
   @Post(':id/start')
+  @CommandRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async start(
     @CurrentUser() user: CurrentUserType,
@@ -97,6 +100,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/stop')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async stop(
     @CurrentUser() user: CurrentUserType,
@@ -107,6 +111,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/terminate')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async terminate(
     @CurrentUser() user: CurrentUserType,
@@ -239,6 +244,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/restart-terminal')
+  @CommandRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async restartTerminal(
     @CurrentUser() user: CurrentUserType,
@@ -249,6 +255,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/disable-automated-trading')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async disableAutomatedTrading(
     @CurrentUser() user: CurrentUserType,
@@ -259,6 +266,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/positions/:positionId/close')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async closePosition(
     @CurrentUser() user: CurrentUserType,
@@ -270,6 +278,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/positions/close-all')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async closeAllPositions(
     @CurrentUser() user: CurrentUserType,
