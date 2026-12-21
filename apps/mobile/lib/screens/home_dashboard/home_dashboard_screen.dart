@@ -583,9 +583,79 @@ class _SettingsTab extends StatelessWidget {
             'Risk Incidents',
             '/risk-incidents',
           ),
+          const SizedBox(height: RuachSpacing.sm),
+          RuachCard(
+            onTap: () => _resetSession(context),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.logout,
+                  color: isDark
+                      ? RuachColors.warmGold
+                      : RuachColors.midnightBlue,
+                  size: 20,
+                ),
+                const SizedBox(width: RuachSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Reset session',
+                        style: RuachTypography.bodyLarge(isDark),
+                      ),
+                      Text(
+                        'Clear this device token and reconnect',
+                        style: RuachTypography.bodySmall(isDark),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right,
+                  color: isDark
+                      ? RuachColors.textSecondaryDark
+                      : RuachColors.textSecondaryLight,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _resetSession(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Reset session?'),
+        content: const Text(
+          'This revokes the current session and reconnects this device. '
+          'Your demo accounts and uploaded EAs stay in your workspace.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      await context.read<AuthProvider>().logout();
+    } catch (_) {
+      // The provider has already cleared local state in its finally block.
+      // The splash screen will show the connection error and offer Retry.
+    }
+    if (!context.mounted) return;
+    Navigator.pushNamedAndRemoveUntil(context, '/', (_) => false);
   }
 
   Widget _menuItem(

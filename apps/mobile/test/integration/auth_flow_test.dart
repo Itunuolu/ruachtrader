@@ -243,6 +243,18 @@ void main() {
       expect(auth.isAuthenticated, false);
       expect(auth.user, isNull);
     });
+
+    testWidgets('auth provider clears in-memory session when logout fails', (
+      WidgetTester tester,
+    ) async {
+      final api = _FailingLogoutApi();
+      final auth = AuthProvider(api);
+      await auth.login(email: 't@t.com', password: 'p');
+
+      await expectLater(auth.logout(), throwsException);
+
+      expect(auth.user, isNull);
+    });
   });
 
   group('Secure storage and password handling', () {
@@ -259,4 +271,11 @@ void main() {
       }
     });
   });
+}
+
+class _FailingLogoutApi extends MockApiService {
+  @override
+  Future<void> logout() async {
+    throw Exception('offline');
+  }
 }

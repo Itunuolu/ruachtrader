@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -71,7 +72,9 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
             dialogTitle: 'Select an .ex5 Expert Advisor',
             type: FileType.any,
             allowMultiple: false,
-            withData: false,
+            // Browsers cannot expose a filesystem path. Request bytes there;
+            // native platforms continue to use their local file path.
+            withData: kIsWeb,
           );
 
       if (!mounted || result == null || result.files.isEmpty) return;
@@ -84,7 +87,10 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
         );
         return;
       }
-      if (pickedFile.path == null || pickedFile.path!.isEmpty) {
+      final canRead =
+          pickedFile.bytes != null ||
+          (pickedFile.path != null && pickedFile.path!.isNotEmpty);
+      if (!canRead) {
         _showPickerMessage(
           'The selected file could not be read. Choose it from device storage and try again.',
         );
@@ -94,7 +100,7 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
       setState(() {
         _pickedFile = pickedFile;
         _pickedSetFile = null;
-        _pathCtrl.text = pickedFile.path!;
+        _pathCtrl.text = pickedFile.path ?? pickedFile.name;
       });
     } on PlatformException {
       if (mounted) {
@@ -122,7 +128,7 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
             dialogTitle: 'Select an optional .set settings file',
             type: FileType.any,
             allowMultiple: false,
-            withData: false,
+            withData: kIsWeb,
           );
       if (!mounted || result == null || result.files.isEmpty) return;
 
@@ -132,7 +138,10 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
         _showPickerMessage('Only .set settings files can be selected.');
         return;
       }
-      if (pickedFile.path == null || pickedFile.path!.isEmpty) {
+      final canRead =
+          pickedFile.bytes != null ||
+          (pickedFile.path != null && pickedFile.path!.isNotEmpty);
+      if (!canRead) {
         _showPickerMessage(
           'The selected settings file could not be read. Choose it from device storage and try again.',
         );
@@ -206,26 +215,28 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
     }
   }
 
-  Future<void> _upload() async {
-    if (_pickedFile == null) return;
-    final path = _pickedFile!.path;
-    final name = _pickedFile!.name;
-    if (path == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('File path not available')));
-      return;
+  Future<List<int>> _readPickedFile(PlatformFile selected) async {
+    if (selected.bytes != null) return selected.bytes!;
+
+    final path = selected.path;
+    if (path == null || path.isEmpty) {
+      throw const FileSystemException('Selected file bytes are unavailable');
     }
     final file = File(path);
     if (!file.existsSync()) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('File not found')));
-      return;
+      throw const FileSystemException('Selected file does not exist');
     }
+    return widget.readFile?.call(path) ?? file.readAsBytes();
+  }
+
+  Future<void> _upload() async {
+    if (_pickedFile == null) return;
+    final selectedFile = _pickedFile!;
+    final name = selectedFile.name;
     final settingsSelection = _pickedSetFile;
     final settingsPath = settingsSelection?.path;
     if (settingsSelection != null &&
+        !kIsWeb &&
         (settingsPath == null || !File(settingsPath).existsSync())) {
       ScaffoldMessenger.of(
         context,
@@ -237,7 +248,7 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
     var stage = _UploadStage.readingEa;
     String? uploadedArtifactId;
     try {
-      final bytes = await (widget.readFile?.call(path) ?? file.readAsBytes());
+      final bytes = await _readPickedFile(selectedFile);
       if (bytes.isEmpty || bytes.length > 50 * 1024 * 1024) {
         throw const FileSystemException('EA size is outside the allowed range');
       }
@@ -245,10 +256,7 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
       List<int>? settingsBytes;
       if (settingsSelection != null) {
         stage = _UploadStage.readingSettings;
-        final selectedSettingsPath = settingsPath!;
-        settingsBytes =
-            await (widget.readFile?.call(selectedSettingsPath) ??
-                File(selectedSettingsPath).readAsBytes());
+        settingsBytes = await _readPickedFile(settingsSelection);
         if (settingsBytes.isEmpty || settingsBytes.length > 1024 * 1024) {
           throw const FileSystemException(
             'Settings size is outside the allowed range',

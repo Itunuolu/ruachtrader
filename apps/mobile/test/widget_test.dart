@@ -21,6 +21,7 @@ import 'package:ruachtrader_mobile/screens/risk_incidents/risk_incidents_screen.
 import 'package:ruachtrader_mobile/screens/notifications/notifications_screen.dart';
 import 'package:ruachtrader_mobile/screens/profile/profile_screen.dart';
 import 'package:ruachtrader_mobile/screens/device_management/device_management_screen.dart';
+import 'package:ruachtrader_mobile/screens/home_dashboard/home_dashboard_screen.dart';
 
 Widget createTestApp({Widget? child, String? initialRoute}) {
   final api = MockApiService();
@@ -130,6 +131,26 @@ void main() {
       );
       expect(find.text('Device Management'), findsOneWidget);
       expect(find.text('Registered Devices'), findsOneWidget);
+    });
+  });
+
+  group('Session reset', () {
+    testWidgets('settings exposes the local session reset action', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        createTestApp(child: const HomeDashboardScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reset session'), findsOneWidget);
+      expect(
+        find.text('Clear this device token and reconnect'),
+        findsOneWidget,
+      );
     });
   });
 

@@ -167,8 +167,14 @@ class RealApiService implements ApiService {
 
   @override
   Future<void> logout() async {
-    await _client.post('/v1/auth/logout');
-    await _clearTokens();
+    // Local credentials must be discarded even when the server cannot be
+    // reached. Otherwise a failed logout leaves the app stuck retrying the
+    // same invalid session and prevents a fresh device-workspace bootstrap.
+    try {
+      await _client.post('/v1/auth/logout');
+    } finally {
+      await _clearTokens();
+    }
   }
 
   @override

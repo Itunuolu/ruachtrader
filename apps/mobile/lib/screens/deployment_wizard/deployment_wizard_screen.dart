@@ -8,6 +8,8 @@ import '../../providers/artifacts_provider.dart';
 import '../../providers/deployments_provider.dart';
 import '../../providers/notifications_provider.dart';
 
+String _symbolLabel(String symbol) => symbol == 'XAUUSD' ? 'XAU/USD' : symbol;
+
 class DeploymentWizardScreen extends StatefulWidget {
   final String? artifactId;
   const DeploymentWizardScreen({super.key, this.artifactId});
@@ -18,6 +20,8 @@ class DeploymentWizardScreen extends StatefulWidget {
 
 class _DeploymentWizardScreenState extends State<DeploymentWizardScreen> {
   final _pageCtrl = PageController();
+  bool _creating = false;
+  String? _submitError;
 
   @override
   void initState() {
@@ -177,68 +181,124 @@ class _DeploymentWizardScreenState extends State<DeploymentWizardScreen> {
     );
   }
 
-  Widget _bottomNav(WizardProvider wizard, bool isDark) => Container(
-    padding: const EdgeInsets.all(RuachSpacing.lg),
-    child: Row(
+  Widget _bottomNav(WizardProvider wizard, bool isDark) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        if (wizard.currentStep > 0)
-          Expanded(
-            child: RuachSecondaryButton(
-              label: 'Back',
-              onPressed: () {
-                wizard.previousStep();
-                _pageCtrl.previousPage(
-                  duration: const Duration(milliseconds: 300),
-                  curve: Curves.easeInOut,
-                );
-              },
+        if (_submitError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              RuachSpacing.lg,
+              0,
+              RuachSpacing.lg,
+              RuachSpacing.sm,
             ),
-          )
-        else
-          const Spacer(),
-        const SizedBox(width: RuachSpacing.md),
-        if (wizard.currentStep < 6)
-          Expanded(
-            child: RuachPrimaryButton(
-              label: 'Next',
-              onPressed: () {
-                wizard.nextStep();
-                _pageCtrl.nextPage(
-                  duration: const Duration(milliseconds: 300),
-                  curve: Curves.easeInOut,
-                );
-              },
-            ),
-          )
-        else
-          Expanded(
-            child: RuachPrimaryButton(
-              label: 'Create Deployment',
-              onPressed: () => _createDeployment(wizard),
+            child: RuachWarningBanner(
+              severity: RuachBannerSeverity.error,
+              message: _submitError!,
+              onDismiss: () => setState(() => _submitError = null),
             ),
           ),
+        Container(
+          padding: const EdgeInsets.all(RuachSpacing.lg),
+          child: Row(
+            children: [
+              if (wizard.currentStep > 0)
+                Expanded(
+                  child: RuachSecondaryButton(
+                    label: 'Back',
+                    onPressed: _creating
+                        ? null
+                        : () {
+                            wizard.previousStep();
+                            _pageCtrl.previousPage(
+                              duration: const Duration(milliseconds: 300),
+                              curve: Curves.easeInOut,
+                            );
+                          },
+                  ),
+                )
+              else
+                const Spacer(),
+              const SizedBox(width: RuachSpacing.md),
+              if (wizard.currentStep < 6)
+                Expanded(
+                  child: RuachPrimaryButton(
+                    label: 'Next',
+                    onPressed: _creating
+                        ? null
+                        : () {
+                            wizard.nextStep();
+                            _pageCtrl.nextPage(
+                              duration: const Duration(milliseconds: 300),
+                              curve: Curves.easeInOut,
+                            );
+                          },
+                  ),
+                )
+              else
+                Expanded(
+                  child: RuachPrimaryButton(
+                    label: 'Create Deployment',
+                    loading: _creating,
+                    onPressed: () => _createDeployment(wizard),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
-    ),
-  );
+    );
+  }
 
   Future<void> _createDeployment(WizardProvider wizard) async {
-    if (!wizard.isComplete) return;
-    final deps = context.read<DeploymentsProvider>();
-    final dep = await deps.createDeployment(
-      accountId: wizard.selectedAccountId!,
-      artifactId: wizard.selectedArtifactId!,
-      versionId: wizard.selectedVersionId,
-      setFileName: wizard.selectedSetFile,
-      symbol: wizard.selectedSymbol,
-      timeframe: wizard.selectedTimeframe,
-      riskPolicyId: wizard.selectedRiskPolicyId,
-      maxDrawdown: wizard.maxDrawdown,
-      maxDailyLoss: wizard.maxDailyLoss,
-    );
-    if (dep != null && mounted) {
-      wizard.reset();
-      Navigator.pushReplacementNamed(context, '/deployment-progress/${dep.id}');
+    if (_creating) return;
+    if (!wizard.isComplete) {
+      setState(
+        () => _submitError = 'Select a demo account and EA before creating.',
+      );
+      return;
     }
+
+    setState(() {
+      _creating = true;
+      _submitError = null;
+    });
+    final deps = context.read<DeploymentsProvider>();
+    try {
+      final dep = await deps.createDeployment(
+        accountId: wizard.selectedAccountId!,
+        artifactId: wizard.selectedArtifactId!,
+        versionId: wizard.selectedVersionId,
+        setFileName: wizard.selectedSetFile,
+        symbol: wizard.selectedSymbol,
+        timeframe: wizard.selectedTimeframe,
+        riskPolicyId: wizard.selectedRiskPolicyId,
+        maxDrawdown: wizard.maxDrawdown,
+        maxDailyLoss: wizard.maxDailyLoss,
+      );
+      if (!mounted) return;
+      if (dep != null) {
+        wizard.reset();
+        Navigator.pushReplacementNamed(
+          context,
+          '/deployment-progress/${dep.id}',
+        );
+      } else {
+        setState(() => _submitError = _deploymentErrorMessage(deps.error));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _creating = false);
+      }
+    }
+  }
+
+  String _deploymentErrorMessage(String? error) {
+    final message = error?.replaceFirst(RegExp(r'^Exception: '), '').trim();
+    return message == null || message.isEmpty
+        ? 'Could not create deployment. Check the account and EA, then try again.'
+        : message;
   }
 }
 
@@ -451,6 +511,7 @@ class _SelectSymbolStep extends StatelessWidget {
     'EURGBP',
     'EURJPY',
     'GBPJPY',
+    'XAUUSD',
   ];
 
   @override
@@ -480,7 +541,10 @@ class _SelectSymbolStep extends StatelessWidget {
                 children: [
                   Radio<String>(value: s),
                   const SizedBox(width: RuachSpacing.sm),
-                  Text(s, style: RuachTypography.bodyLarge(isDark)),
+                  Text(
+                    _symbolLabel(s),
+                    style: RuachTypography.bodyLarge(isDark),
+                  ),
                 ],
               ),
             ),
@@ -696,7 +760,10 @@ class _ReviewStep extends StatelessWidget {
                 style: RuachTypography.bodyLarge(isDark),
               ),
               const Divider(height: RuachSpacing.xl),
-              RuachDetailRow(label: 'Symbol', value: wizard.selectedSymbol),
+              RuachDetailRow(
+                label: 'Symbol',
+                value: _symbolLabel(wizard.selectedSymbol),
+              ),
               RuachDetailRow(
                 label: 'Timeframe',
                 value: wizard.selectedTimeframe,

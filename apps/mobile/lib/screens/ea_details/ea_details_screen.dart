@@ -28,6 +28,8 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
     final arts = context.watch<ArtifactsProvider>();
     final a = arts.selected;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final stackVersionMetadata =
+        MediaQuery.textScalerOf(context).scale(1) > 1.3;
 
     if (a == null) {
       return Scaffold(
@@ -91,40 +93,52 @@ class _EaDetailsScreenState extends State<EaDetailsScreen> {
               ),
             )
           else
-            ...a.versions.map(
-              (v) => RuachCard(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // The API's versionLabel already carries the "v"
-                          // prefix, so prepending another rendered "vv1".
-                          Text(
-                            v.version,
-                            style: RuachTypography.titleSmall(isDark),
-                          ),
-                          // Version summaries carry no filename of their own,
-                          // so the size is the useful per-version fact.
-                          if (v.fileSize > 0)
-                            Text(
-                              formatArtifactFileSize(v.fileSize),
-                              style: RuachTypography.bodySmall(isDark),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: RuachSpacing.md),
+            ...a.versions.map((v) {
+              final versionInfo = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // The API's versionLabel already carries the "v" prefix,
+                  // so prepending another rendered "vv1".
+                  Text(v.version, style: RuachTypography.titleSmall(isDark)),
+                  // Version summaries carry no filename of their own, so the
+                  // size is the useful per-version fact.
+                  if (v.fileSize > 0)
                     Text(
-                      formatDisplayDate(v.createdAt),
+                      formatArtifactFileSize(v.fileSize),
                       style: RuachTypography.bodySmall(isDark),
                     ),
-                  ],
-                ),
-              ),
-            ),
+                ],
+              );
+              final date = Text(
+                formatDisplayDate(v.createdAt),
+                style: RuachTypography.bodySmall(isDark),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: stackVersionMetadata
+                    ? TextAlign.start
+                    : TextAlign.end,
+              );
+
+              return RuachCard(
+                child: stackVersionMetadata
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          versionInfo,
+                          const SizedBox(height: RuachSpacing.xs),
+                          date,
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: versionInfo),
+                          const SizedBox(width: RuachSpacing.md),
+                          Flexible(child: date),
+                        ],
+                      ),
+              );
+            }),
           const SizedBox(height: RuachSpacing.xl),
           // The deployment wizard only ever lists artifacts whose scan came
           // back clean, so offering this unconditionally sent the user into a

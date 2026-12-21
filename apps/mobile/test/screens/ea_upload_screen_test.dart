@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -266,4 +267,36 @@ void main() {
       expect(find.text('Upload complete'), findsOneWidget);
     },
   );
+
+  testWidgets('uploads a browser selection supplied as in-memory bytes', (
+    tester,
+  ) async {
+    final bytes = Uint8List.fromList(List<int>.filled(32, 0xeb));
+    var storagePutCount = 0;
+    final uploadClient = MockClient((request) async {
+      storagePutCount += 1;
+      expect(request.method, 'PUT');
+      expect(request.bodyBytes, bytes);
+      return http.Response('', 200);
+    });
+
+    await tester.pumpWidget(
+      _testApp(
+        () async => FilePickerResult([
+          PlatformFile(name: 'browser.ex5', size: bytes.length, bytes: bytes),
+        ]),
+        api: MockApiService(),
+        uploadClient: uploadClient,
+      ),
+    );
+
+    await tester.tap(find.text('Select .ex5 File'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Upload & Scan'), 200);
+    await tester.tap(find.text('Upload & Scan'));
+    await tester.pumpAndSettle();
+
+    expect(storagePutCount, 1);
+    expect(find.text('Upload complete'), findsOneWidget);
+  });
 }

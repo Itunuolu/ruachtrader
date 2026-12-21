@@ -88,9 +88,14 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    await _api.logout();
-    _user = null;
-    notifyListeners();
+    try {
+      await _api.logout();
+    } finally {
+      // Keep the UI and in-memory auth state consistent with the local token
+      // store even if the revocation request fails due to network downtime.
+      _user = null;
+      notifyListeners();
+    }
   }
 
   Future<bool> verifyEmail(String code) async {

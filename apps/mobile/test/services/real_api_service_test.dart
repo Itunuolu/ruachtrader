@@ -416,6 +416,29 @@ void main() {
     expect(storage.values['refresh_token'], 'rotated-refresh');
   });
 
+  test('logout clears local tokens when the API is unreachable', () async {
+    final storage = MemorySecureStorageService();
+    storage.values.addAll({
+      'access_token': 'stale-access',
+      'refresh_token': 'stale-refresh',
+    });
+    final service = RealApiService(
+      client: ApiClient(
+        baseUrl: 'http://test.local',
+        client: MockClient((_) async {
+          throw http.ClientException('offline');
+        }),
+      ),
+      storage: storage,
+    );
+    await service.restoreTokens();
+
+    await expectLater(service.logout(), throwsA(isA<ApiConnectionException>()));
+
+    expect(service.isAuthenticated, isFalse);
+    expect(storage.values, isEmpty);
+  });
+
   test(
     'chart scanner uses owner API contracts and parses structured results',
     () async {
