@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../design_system.dart';
+import '../../models/deployment_progress.dart';
 import '../../providers/deployments_provider.dart';
 
 class DeploymentProgressScreen extends StatefulWidget {
@@ -13,132 +16,157 @@ class DeploymentProgressScreen extends StatefulWidget {
 }
 
 class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
-  int _progress = 0;
-  String? _startError;
+  // The server is read every two seconds, and nothing on this screen moves
+  // except by what those reads report. Provisioning can wait a long time for
+  // a terminal, so the screen keeps reading for about ten minutes and then
+  // stops and says so. It never starts the EA: a deployment is started only
+  // by the trader, from its deployment screen.
+  static const _readInterval = Duration(seconds: 2);
+  static const _readsBeforeStopping = 300;
+
+  Timer? _pollTimer;
+  int _readsLeft = _readsBeforeStopping;
 
   @override
   void initState() {
     super.initState();
-    _simulate();
+    _refresh();
+    _pollTimer = Timer.periodic(_readInterval, (_) => _refresh());
   }
 
-  Future<void> _simulate() async {
-    await Future.delayed(const Duration(seconds: 2));
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final deps = context.read<DeploymentsProvider>();
+    await deps.selectDeployment(widget.deploymentId);
     if (!mounted) return;
-    setState(() => _progress = 1);
-    await Future.delayed(const Duration(seconds: 2));
+    await deps.loadCommands(widget.deploymentId);
     if (!mounted) return;
-    setState(() => _progress = 2);
-    await Future.delayed(const Duration(seconds: 2));
-    if (!mounted) return;
-    setState(() => _progress = 3);
-    await Future.delayed(const Duration(seconds: 2));
-    if (!mounted) return;
-    final started = await context.read<DeploymentsProvider>().startDeployment(
-      widget.deploymentId,
+    setState(() {
+      if (_readsLeft > 0) _readsLeft--;
+      // Once the server reports an outcome there is nothing left to wait for.
+      if (_readsLeft == 0 || _view(deps)?.outcome != null) _pollTimer?.cancel();
+    });
+  }
+
+  DeploymentProgressView? _view(DeploymentsProvider deps) {
+    final deployment = deps.selected;
+    if (deployment == null) return null;
+    return deploymentProgress(
+      status: deployment.status,
+      commands: deps.commands,
+      lastError: deployment.lastError,
     );
-    if (!mounted) return;
-    if (started) {
-      Navigator.pushReplacementNamed(
-        context,
-        '/deployment/${widget.deploymentId}',
-      );
-    } else {
-      // Honest outcome: a refused start (unverified account, M7 activation
-      // gate, stale telemetry) must not silently land on the deployment
-      // screen. Stay here with the server message so the trader knows why
-      // the EA did not start and can still open the deployment.
-      final message = context.read<DeploymentsProvider>().error?.trim();
-      setState(
-        () => _startError = message == null || message.isEmpty
-            ? 'The EA could not be started. Open the deployment to review its status, then try again.'
-            : message,
-      );
-    }
   }
-
-  static const _steps = [
-    'Creating deployment',
-    'Provisioning terminal',
-    'Copying EA files',
-    'Starting EA',
-  ];
 
   @override
   Widget build(BuildContext context) {
+    final deps = context.watch<DeploymentsProvider>();
+    final view = _view(deps);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (view == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Deploying...')),
+        body: const RuachLoadingState(),
+      );
+    }
+
+    final steps = [
+      const ProgressStep(
+        label: 'Creating deployment',
+        state: ProgressStepState.done,
+      ),
+      ...view.steps,
+    ];
+    final underway = view.outcome == null;
+    final (
+      String title,
+      String? message,
+      RuachBannerSeverity? severity,
+    ) = switch (view.outcome) {
+      null when _readsLeft == 0 => (
+        'Still setting up the deployment',
+        'The server is still setting up this deployment, and this screen '
+            'has stopped waiting. Its deployment screen shows the current '
+            'state.',
+        RuachBannerSeverity.warning,
+      ),
+      null => (view.currentStep?.label ?? 'Deploying...', null, null),
+      DeploymentSetup.installed => (
+        'EA installed',
+        view.message,
+        RuachBannerSeverity.success,
+      ),
+      DeploymentSetup.failed => (
+        'Deployment failed',
+        view.message,
+        RuachBannerSeverity.error,
+      ),
+      DeploymentSetup.ended => (
+        'Deployment terminated',
+        view.message,
+        RuachBannerSeverity.info,
+      ),
+    };
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Deploying...')),
+      appBar: AppBar(title: Text(underway ? 'Deploying...' : 'Deployment')),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(RuachSpacing.xxl),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const SizedBox(
-                width: 64,
-                height: 64,
-                child: CircularProgressIndicator(strokeWidth: 3),
-              ),
-              const SizedBox(height: RuachSpacing.xl),
-              Text(
-                _steps[_progress.clamp(0, _steps.length - 1)],
-                style: RuachTypography.titleLarge(isDark),
-              ),
-              if (_startError != null) ...[
+              if (underway && _readsLeft > 0) ...[
+                const SizedBox(
+                  width: 64,
+                  height: 64,
+                  child: CircularProgressIndicator(strokeWidth: 3),
+                ),
+                const SizedBox(height: RuachSpacing.xl),
+              ],
+              Text(title, style: RuachTypography.titleLarge(isDark)),
+              if (message != null && severity != null) ...[
                 const SizedBox(height: RuachSpacing.lg),
-                RuachWarningBanner(
-                  severity: RuachBannerSeverity.error,
-                  message: _startError!,
-                  onDismiss: () => setState(() => _startError = null),
-                ),
-                const SizedBox(height: RuachSpacing.md),
-                RuachSecondaryButton(
-                  label: 'View Deployment',
-                  onPressed: () => Navigator.pushReplacementNamed(
-                    context,
-                    '/deployment/${widget.deploymentId}',
-                  ),
-                ),
+                RuachWarningBanner(severity: severity, message: message),
               ],
               const SizedBox(height: RuachSpacing.xl),
-              ...List.generate(
-                _steps.length,
-                (i) => Padding(
+              ...steps.map(
+                (step) => Padding(
                   padding: const EdgeInsets.symmetric(
                     vertical: RuachSpacing.xs,
                   ),
                   child: Row(
                     children: [
                       Icon(
-                        i < _progress
-                            ? Icons.check_circle
-                            : (i == _progress
-                                  ? Icons.hourglass_top
-                                  : Icons.radio_button_unchecked),
+                        _icon(step.state),
                         size: 20,
-                        color: i < _progress
-                            ? RuachColors.success
-                            : (i == _progress
-                                  ? (isDark
-                                        ? RuachColors.warmGold
-                                        : RuachColors.midnightBlue)
-                                  : (isDark
-                                        ? RuachColors.textDisabledDark
-                                        : RuachColors.textDisabledLight)),
+                        color: _color(step.state, isDark),
                       ),
                       const SizedBox(width: RuachSpacing.md),
                       // Flexed so a step name wraps instead of running past the
-                      // icon column: 'Provisioning terminal' needs more than the
-                      // 264dp left over at a doubled system font.
+                      // icon column: 'Provisioning terminal' needs more than
+                      // the 264dp left over at a doubled system font.
                       Expanded(
                         child: Text(
-                          _steps[i],
+                          step.label,
                           style: RuachTypography.bodyMedium(isDark),
                         ),
                       ),
                     ],
                   ),
+                ),
+              ),
+              const SizedBox(height: RuachSpacing.xl),
+              RuachSecondaryButton(
+                label: 'View Deployment',
+                onPressed: () => Navigator.pushReplacementNamed(
+                  context,
+                  '/deployment/${widget.deploymentId}',
                 ),
               ),
             ],
@@ -147,4 +175,20 @@ class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
       ),
     );
   }
+
+  IconData _icon(ProgressStepState state) => switch (state) {
+    ProgressStepState.done => Icons.check_circle,
+    ProgressStepState.inProgress => Icons.hourglass_top,
+    ProgressStepState.failed => Icons.error,
+    ProgressStepState.waiting => Icons.radio_button_unchecked,
+  };
+
+  Color _color(ProgressStepState state, bool isDark) => switch (state) {
+    ProgressStepState.done => RuachColors.success,
+    ProgressStepState.failed => RuachColors.error,
+    ProgressStepState.inProgress =>
+      isDark ? RuachColors.warmGold : RuachColors.midnightBlue,
+    ProgressStepState.waiting =>
+      isDark ? RuachColors.textDisabledDark : RuachColors.textDisabledLight,
+  };
 }

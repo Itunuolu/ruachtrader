@@ -35,6 +35,8 @@ class DeploymentCommand {
   bool get isFinal =>
       status == 'succeeded' || status == 'failed' || status == 'expired';
 
+  bool get succeeded => status == 'succeeded';
+
   /// What the trader asked for, in a sentence.
   String get requestLabel => switch (commandType) {
     'START_EA' => 'Starting the EA',

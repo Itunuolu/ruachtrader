@@ -27,14 +27,28 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     _SettingsTab(),
   ];
 
+  // Kept from the first frame so the refresh can be stopped on dispose,
+  // when the context can no longer be used to look the provider up.
+  DashboardProvider? _dashboard;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<DashboardProvider>().loadDashboard();
-      context.read<DashboardProvider>().subscribeToUpdates();
+      if (!mounted) return;
+      _dashboard = context.read<DashboardProvider>()
+        ..loadDashboard()
+        // The dashboard keeps current by being re-read from the server
+        // while it is on screen.
+        ..startAutoRefresh();
       context.read<NotificationsProvider>().loadNotifications();
     });
+  }
+
+  @override
+  void dispose() {
+    _dashboard?.stopAutoRefresh();
+    super.dispose();
   }
 
   @override

@@ -10,6 +10,7 @@ class DeploymentsProvider extends ChangeNotifier {
   final ApiService _api;
   List<Deployment> _deployments = [];
   Deployment? _selected;
+  List<DeploymentCommand> _commands = [];
   List<Position> _positions = [];
   List<Order> _orders = [];
   List<TradeHistoryItem> _tradeHistory = [];
@@ -35,6 +36,11 @@ class DeploymentsProvider extends ChangeNotifier {
 
   List<Deployment> get deployments => _deployments;
   Deployment? get selected => _selected;
+
+  /// The server's commands for the deployment whose commands were loaded
+  /// last, newest first.
+  List<DeploymentCommand> get commands => _commands;
+
   List<Position> get positions => _positions;
   List<Order> get orders => _orders;
   List<TradeHistoryItem> get tradeHistory => _tradeHistory;
@@ -235,6 +241,18 @@ class DeploymentsProvider extends ChangeNotifier {
   Future<void> loadPositions(String deploymentId) async {
     try {
       _positions = await _api.getPositions(deploymentId);
+      _notify();
+    } catch (e) {
+      _error = e.toString();
+      _notify();
+    }
+  }
+
+  /// Reads the server's commands for a deployment, newest first. The
+  /// deployment progress screen is built from these.
+  Future<void> loadCommands(String deploymentId) async {
+    try {
+      _commands = await _api.getCommands(deploymentId);
       _notify();
     } catch (e) {
       _error = e.toString();

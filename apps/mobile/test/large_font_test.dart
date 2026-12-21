@@ -3,8 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:ruachtrader_mobile/design_system.dart';
 import 'package:ruachtrader_mobile/services/api_service.dart';
-import 'package:ruachtrader_mobile/services/websocket_service.dart';
-import 'package:ruachtrader_mobile/services/notification_service.dart';
 import 'package:ruachtrader_mobile/providers/auth_provider.dart';
 import 'package:ruachtrader_mobile/providers/accounts_provider.dart';
 import 'package:ruachtrader_mobile/providers/artifacts_provider.dart';
@@ -55,13 +53,11 @@ const _phone = Size(360, 800);
 class _Deps {
   _Deps() {
     api = MockApiService();
-    ws = WebSocketService();
-    notif = NotificationService();
     auth = AuthProvider(api);
     accounts = AccountsProvider(api);
     artifacts = ArtifactsProvider(api);
     deployments = DeploymentsProvider(api);
-    dashboard = DashboardProvider(api, ws);
+    dashboard = DashboardProvider(api);
     notifications = NotificationsProvider(api);
     devices = DevicesProvider(api);
     chart = ChartAnalysisProvider(api);
@@ -69,8 +65,6 @@ class _Deps {
   }
 
   late final MockApiService api;
-  late final WebSocketService ws;
-  late final NotificationService notif;
   late final AuthProvider auth;
   late final AccountsProvider accounts;
   late final ArtifactsProvider artifacts;
@@ -95,8 +89,6 @@ Widget _host(Widget screen, {required _Deps deps, required double textScale}) {
   return MultiProvider(
     providers: [
       Provider<ApiService>.value(value: deps.api),
-      Provider<WebSocketService>.value(value: deps.ws),
-      Provider<NotificationService>.value(value: deps.notif),
       ChangeNotifierProvider.value(value: deps.auth),
       ChangeNotifierProvider.value(value: deps.accounts),
       ChangeNotifierProvider.value(value: deps.artifacts),
