@@ -10,6 +10,7 @@ import '../models/dashboard_data.dart';
 import '../models/notification_item.dart';
 import '../models/deployment_log.dart';
 import '../models/chart_analysis.dart';
+import '../models/server_enums.dart';
 import 'api_service.dart';
 import 'api_client.dart';
 import 'secure_storage_service.dart';
@@ -255,10 +256,15 @@ class RealApiService implements ApiService {
 
   @override
   Future<User> updateProfile({String? displayName}) async {
-    final resp = await _client.patch('/v1/auth/profile', body: {});
+    // The request carried an empty body, so the server saved nothing and the
+    // new name lived only until the app restarted. It is sent, and the user
+    // is read back from the server so the app shows what was actually stored.
+    final resp = await _client.patch(
+      '/v1/auth/profile',
+      body: {'displayName': ?displayName},
+    );
     if (!resp.isSuccess) throw Exception(_err(resp));
-    _currentUser = _currentUser?.copyWith(displayName: displayName);
-    return _currentUser!;
+    return getProfile();
   }
 
   @override
@@ -341,7 +347,7 @@ class RealApiService implements ApiService {
             serverObj?['brokerName'] as String? ??
             '',
         server: serverObj?['name'] as String? ?? '',
-        accountStatus: m['status'] as String? ?? 'pending',
+        accountStatus: accountStatusFromServer(m['status']),
         verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
             .toLowerCase(),
         verificationReason: m['rejectedReasonCode'] as String?,
@@ -370,7 +376,7 @@ class RealApiService implements ApiService {
           serverObj?['brokerName'] as String? ??
           '',
       server: serverObj?['name'] as String? ?? '',
-      accountStatus: m['status'] as String? ?? 'pending',
+      accountStatus: accountStatusFromServer(m['status']),
       verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
           .toLowerCase(),
       verificationReason: m['rejectedReasonCode'] as String?,
@@ -412,7 +418,7 @@ class RealApiService implements ApiService {
           serverObj?['brokerName'] as String? ??
           broker,
       server: serverObj?['name'] as String? ?? server,
-      accountStatus: m['status'] as String? ?? 'connecting',
+      accountStatus: accountStatusFromServer(m['status']),
       verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
           .toLowerCase(),
       isDemo: true,
@@ -472,6 +478,9 @@ class RealApiService implements ApiService {
       fileSize: json['fileSizeBytes'] as int? ?? 0,
       scanStatus: _mapArtifactStatus(json['status'] as String? ?? 'PENDING'),
       scanResult: json['rejectReason'] as String?,
+      // Detail responses carry the `settings` object; list responses never do,
+      // so a summary artifact always reports false until the detail is loaded.
+      hasSettingsFile: EaArtifact.hasVerifiedSettings(json),
       versions: (versionsJson ?? [])
           .map(
             (v) => EaVersion(
@@ -666,9 +675,6 @@ class RealApiService implements ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     final body = <String, dynamic>{
       'accountId': accountId,
@@ -678,10 +684,28 @@ class RealApiService implements ApiService {
     };
     if (versionId != null) body['versionId'] = versionId;
     if (setFileName != null) body['setFileName'] = setFileName;
-    if (riskPolicyId != null) body['riskPolicyId'] = riskPolicyId;
     final resp = await _client.post('/v1/deployments', body: body);
     if (!resp.isSuccess) throw Exception(_err(resp));
     return _buildDeployment(resp.data as Map<String, dynamic>);
+  }
+
+  @override
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
+  }) async {
+    // Both values are amounts in the demo account's currency (the risk engine
+    // compares them with money values), already canonical Decimal strings.
+    final resp = await _client.post(
+      '/v1/deployments/$deploymentId/risk-policy',
+      body: {
+        'maxDailyLoss': maxDailyLoss,
+        'maxAccountDrawdown': maxAccountDrawdown,
+      },
+    );
+    if (!resp.isSuccess) throw Exception(_err(resp));
+    return RiskPolicy.fromJson(resp.data as Map<String, dynamic>);
   }
 
   @override
@@ -789,8 +813,10 @@ class RealApiService implements ApiService {
       timeframe: json['timeframe'] as String? ?? 'H1',
       riskPolicyId: json['riskPolicyId'] as String?,
       lastError: json['lastError'] as String?,
-      terminalStatus: json['terminalStatus'] as String?,
-      eaStatus: json['eaStatus'] as String?,
+      // Enumerations arrive as `ONLINE` / `RUNNING`; the screens compare
+      // lower-case names.
+      terminalStatus: serverEnum(json['terminalStatus']),
+      eaStatus: serverEnum(json['eaStatus']),
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
     );

@@ -1,3 +1,5 @@
+import 'server_enums.dart';
+
 class RiskPolicy {
   final String id;
   final String? name;
@@ -28,7 +30,7 @@ class RiskPolicy {
   factory RiskPolicy.fromJson(Map<String, dynamic> json) => RiskPolicy(
     id: json['id'] as String,
     name: json['name'] as String?,
-    status: json['status'] as String? ?? 'active',
+    status: serverEnum(json['status']) ?? 'active',
     maxDrawdown:
         json['maxAccountDrawdown'] as String? ?? json['maxDrawdown'] as String?,
     maxDailyLoss: json['maxDailyLoss'] as String?,
@@ -70,9 +72,11 @@ class RiskIncident {
 
   factory RiskIncident.fromJson(Map<String, dynamic> json) => RiskIncident(
     id: json['id'] as String,
-    severity: json['severity'] as String,
+    // Both are enumerations (`CRITICAL`, `OPEN`), and the screens choose the
+    // colour by comparing them with lower-case names.
+    severity: (json['severity'] as String).toLowerCase(),
     incidentType: json['incidentType'] as String,
-    status: json['status'] as String,
+    status: (json['status'] as String).toLowerCase(),
     description:
         json['message'] as String? ?? json['description'] as String? ?? '',
     deploymentId: json['deploymentId'] as String?,

@@ -88,9 +88,11 @@ abstract class ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
+  });
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
   });
   Future<void> startDeployment(String id);
   Future<void> stopDeployment(String id);
@@ -345,7 +347,7 @@ class MockApiService implements ApiService {
     _incidents.add(
       RiskIncident(
         id: 'inc1',
-        severity: 'warning',
+        severity: 'high',
         incidentType: 'drawdown_approaching',
         status: 'acknowledged',
         description:
@@ -663,9 +665,6 @@ class MockApiService implements ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     final account = _accounts.firstWhere((a) => a.id == accountId);
     final artifact = _artifacts.firstWhere((a) => a.id == artifactId);
@@ -680,12 +679,30 @@ class MockApiService implements ApiService {
       setFileName: setFileName,
       symbol: symbol,
       timeframe: timeframe,
-      riskPolicyId: riskPolicyId,
       createdAt: DateTime.now(),
       updatedAt: DateTime.now(),
     );
     _deployments.add(dep);
     return dep;
+  }
+
+  @override
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
+  }) async {
+    final policy = RiskPolicy(
+      id: _id,
+      name: 'Deployment limits',
+      status: 'active',
+      maxDrawdown: maxAccountDrawdown,
+      maxDailyLoss: maxDailyLoss,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    _riskPolicies.add(policy);
+    return policy;
   }
 
   @override

@@ -387,3 +387,85 @@ describe('artifact removal', () => {
     expect(audit.append).not.toHaveBeenCalled();
   });
 });
+
+function detailHarness(options: { owner?: string; settings?: object | null } = {}) {
+  const owner = options.owner ?? 'user-1';
+  const artifact = {
+    id: 'artifact-1',
+    userId: owner,
+    status: 'READY',
+    storageKey: `users/${owner}/artifacts/ea.ex5`,
+    sha256: 'a'.repeat(64),
+    fileSizeBytes: 1_024,
+    rejectReason: null,
+    createdAt: new Date('2026-12-14T10:00:00.000Z'),
+    updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+    versions: [],
+    settings: options.settings === undefined ? null : options.settings,
+  };
+  const prisma = {
+    eaArtifact: { findUnique: jest.fn().mockResolvedValue(artifact) },
+  } as unknown as PrismaClient;
+  const audit = { append: jest.fn().mockResolvedValue('audit-1') } as AuditSink;
+  const storage = {
+    createPresignedGetUrl: jest.fn().mockResolvedValue('https://storage.test/get'),
+  } as unknown as StorageService;
+  const service = new ArtifactsService(prisma, audit, {} as Queue, storage);
+  return { storage, service };
+}
+
+const storedSettings = {
+  id: 'settings-1',
+  storageKey: 'users/user-1/artifacts/settings-object.set',
+  fileSizeBytes: 27,
+  createdAt: new Date('2026-12-14T10:05:00.000Z'),
+  sha256: 'b'.repeat(64),
+};
+
+describe('artifact detail', () => {
+  it('reports a hashed settings file as verified', async () => {
+    const { service } = detailHarness({ settings: storedSettings });
+
+    const result = await service.getArtifact('user-1', 'artifact-1');
+
+    expect(result.settings).toEqual({
+      id: 'settings-1',
+      fileSizeBytes: 27,
+      createdAt: new Date('2026-12-14T10:05:00.000Z'),
+      verified: true,
+    });
+  });
+
+  it('reports a settings file with no stored digest as not verified', async () => {
+    const { service } = detailHarness({ settings: { ...storedSettings, sha256: null } });
+
+    const result = await service.getArtifact('user-1', 'artifact-1');
+
+    expect(result.settings).toMatchObject({ id: 'settings-1', verified: false });
+  });
+
+  it('reports no settings file as null', async () => {
+    const { service } = detailHarness();
+
+    const result = await service.getArtifact('user-1', 'artifact-1');
+
+    expect(result.settings).toBeNull();
+  });
+
+  it('never returns where the files are stored', async () => {
+    const { service } = detailHarness({ settings: storedSettings });
+
+    const result = await service.getArtifact('user-1', 'artifact-1');
+
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('storageKey');
+    expect(serialized).not.toContain('users/user-1');
+  });
+
+  it('refuses another user before signing a download URL', async () => {
+    const { storage, service } = detailHarness({ owner: 'user-2', settings: storedSettings });
+
+    await expect(service.getArtifact('user-1', 'artifact-1')).rejects.toThrow();
+    expect(storage.createPresignedGetUrl).not.toHaveBeenCalled();
+  });
+});

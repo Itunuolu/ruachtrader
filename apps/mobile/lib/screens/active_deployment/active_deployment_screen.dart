@@ -65,6 +65,10 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
 
     final isOnline = d.terminalStatus == 'online';
     final isRunning = d.eaStatus == 'running';
+    // Which controls to offer follows the server's own command rules: one
+    // offered in a state the server refuses can only ever be refused.
+    final stoppable = isRunning && d.isLive;
+    final startable = d.canStartEa && !isRunning;
 
     return Scaffold(
       appBar: AppBar(title: Text(d.artifactName)),
@@ -142,219 +146,135 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
             ),
           ],
           const SizedBox(height: RuachSpacing.lg),
-          Text('Controls', style: RuachTypography.titleMedium(isDark)),
-          const SizedBox(height: RuachSpacing.sm),
-          if (isRunning) ...[
-            RuachSecondaryButton(
-              label: 'Stop EA',
-              icon: const Icon(Icons.stop, size: 18),
-              onPressed: () async {
-                final confirmed = await showRuachConfirmation(
-                  context: context,
-                  title: 'Stop EA',
-                  message: 'Stop the Expert Advisor on this deployment?',
-                  confirmLabel: 'Stop',
-                );
-                if (confirmed == true && context.mounted) {
-                  await _runControlAction(
-                    () => context.read<DeploymentsProvider>().stopDeployment(
+          // A terminated deployment keeps no terminal resources, so there is
+          // nothing left to stop, start, restart or terminate.
+          if (d.isTerminated)
+            Text(
+              'Nothing left to stop: this deployment has been terminated.',
+              style: RuachTypography.bodyMedium(isDark),
+            )
+          else ...[
+            if (stoppable || startable || d.canRestartTerminal) ...[
+              Text('Controls', style: RuachTypography.titleMedium(isDark)),
+              const SizedBox(height: RuachSpacing.sm),
+              if (stoppable) ...[
+                RuachSecondaryButton(
+                  label: 'Stop EA',
+                  icon: const Icon(Icons.stop, size: 18),
+                  onPressed: () async {
+                    final confirmed = await showRuachConfirmation(
+                      context: context,
+                      title: 'Stop EA',
+                      message: 'Stop the Expert Advisor on this deployment?',
+                      confirmLabel: 'Stop',
+                    );
+                    if (confirmed == true && context.mounted) {
+                      await _runControlAction(
+                        () => context
+                            .read<DeploymentsProvider>()
+                            .stopDeployment(widget.deploymentId),
+                        label: 'Stop',
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: RuachSpacing.sm),
+              ],
+              if (startable)
+                RuachPrimaryButton(
+                  label: 'Start EA',
+                  icon: const Icon(Icons.play_arrow, size: 18),
+                  onPressed: () => _runControlAction(
+                    () => context.read<DeploymentsProvider>().startDeployment(
                       widget.deploymentId,
                     ),
-                    label: 'Stop',
-                  );
-                }
-              },
-            ),
-            const SizedBox(height: RuachSpacing.sm),
-          ],
-          if (!isRunning && d.isActive) ...[
-            RuachPrimaryButton(
-              label: 'Start EA',
-              icon: const Icon(Icons.play_arrow, size: 18),
-              onPressed: () async {
-                final started = await context
-                    .read<DeploymentsProvider>()
-                    .startDeployment(widget.deploymentId);
-                if (!context.mounted) return;
-                if (!started) {
-                  // The M7 activation gate and unverified-account refusals
-                  // arrive here. Surface the server message instead of
-                  // staying silent; the deployment stays where it is.
-                  final message = context
-                      .read<DeploymentsProvider>()
-                      .error
-                      ?.trim();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        message == null || message.isEmpty
-                            ? 'The EA could not be started.'
-                            : message,
-                      ),
+                    label: 'Start',
+                  ),
+                ),
+              if (startable) const SizedBox(height: RuachSpacing.sm),
+              if (d.canRestartTerminal)
+                RuachSecondaryButton(
+                  label: 'Restart Terminal',
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  onPressed: () => _runControlAction(
+                    () => context.read<DeploymentsProvider>().restartTerminal(
+                      widget.deploymentId,
                     ),
-                  );
-                }
-              },
-            ),
-            const SizedBox(height: RuachSpacing.sm),
-          ],
-          RuachSecondaryButton(
-            label: 'Restart Terminal',
-            icon: const Icon(Icons.restart_alt, size: 18),
-            onPressed: () => _runControlAction(
-              () => context.read<DeploymentsProvider>().restartTerminal(
-                widget.deploymentId,
-              ),
-              label: 'Terminal restart',
-            ),
-          ),
-          const SizedBox(height: RuachSpacing.sm),
-          if (isRunning)
-            RuachSecondaryButton(
-              label: 'Disable Automated Trading',
-              icon: const Icon(Icons.pause, size: 18),
-              onPressed: () => _runControlAction(
-                () => context
-                    .read<DeploymentsProvider>()
-                    .disableAutomatedTrading(widget.deploymentId),
-                label: 'Disabling automated trading',
-              ),
-            ),
-          const SizedBox(height: RuachSpacing.xl),
-          Text('Position Actions', style: RuachTypography.titleMedium(isDark)),
-          const SizedBox(height: RuachSpacing.sm),
-          RuachSecondaryButton(
-            label: 'Close All Positions',
-            icon: const Icon(Icons.close, size: 18),
-            onPressed: () => Navigator.pushNamed(
-              context,
-              '/emergency-close/${widget.deploymentId}',
-            ),
-          ),
-          const SizedBox(height: RuachSpacing.xl),
-          Text('Data', style: RuachTypography.titleMedium(isDark)),
-          const SizedBox(height: RuachSpacing.sm),
-          Wrap(
-            spacing: RuachSpacing.sm,
-            runSpacing: RuachSpacing.sm,
-            children: [
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/account-metrics/${d.accountId}',
-                  ),
-                  child: Text(
-                    'Account Metrics',
-                    style: RuachTypography.bodyMedium(isDark),
+                    label: 'Terminal restart',
                   ),
                 ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/positions/${widget.deploymentId}',
-                  ),
-                  child: Text(
-                    'Open Positions',
-                    style: RuachTypography.bodyMedium(isDark),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/orders/${widget.deploymentId}',
-                  ),
-                  child: Text(
-                    'Orders',
-                    style: RuachTypography.bodyMedium(isDark),
+              if (d.canRestartTerminal) const SizedBox(height: RuachSpacing.sm),
+              if (stoppable)
+                RuachSecondaryButton(
+                  label: 'Disable Automated Trading',
+                  icon: const Icon(Icons.pause, size: 18),
+                  onPressed: () => _runControlAction(
+                    () => context
+                        .read<DeploymentsProvider>()
+                        .disableAutomatedTrading(widget.deploymentId),
+                    label: 'Disabling automated trading',
                   ),
                 ),
+            ],
+            if (d.isLive) ...[
+              const SizedBox(height: RuachSpacing.xl),
+              Text(
+                'Position Actions',
+                style: RuachTypography.titleMedium(isDark),
               ),
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/trade-history/${widget.deploymentId}',
-                  ),
-                  child: Text(
-                    'Trade History',
-                    style: RuachTypography.bodyMedium(isDark),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/deployment-logs/${widget.deploymentId}',
-                  ),
-                  child: Text(
-                    'Logs',
-                    style: RuachTypography.bodyMedium(isDark),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 170,
-                child: RuachCard(
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    '/risk-incidents/${widget.deploymentId}',
-                  ),
-                  child: Text(
-                    'Risk Incidents',
-                    style: RuachTypography.bodyMedium(isDark),
-                  ),
+              const SizedBox(height: RuachSpacing.sm),
+              RuachSecondaryButton(
+                label: 'Close All Positions',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => Navigator.pushNamed(
+                  context,
+                  '/emergency-close/${widget.deploymentId}',
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: RuachSpacing.xl),
-          Text(
-            'Danger Zone',
-            style: RuachTypography.titleMedium(
-              isDark,
-            ).copyWith(color: RuachColors.error),
-          ),
-          const SizedBox(height: RuachSpacing.sm),
-          RuachDestructiveButton(
-            label: 'Stop Deployment',
-            onPressed: () => Navigator.pushNamed(
-              context,
-              '/stop-confirmation/${widget.deploymentId}',
+            const SizedBox(height: RuachSpacing.xl),
+            Text(
+              'Danger Zone',
+              style: RuachTypography.titleMedium(
+                isDark,
+              ).copyWith(color: RuachColors.error),
             ),
-          ),
-          const SizedBox(height: RuachSpacing.sm),
-          RuachDestructiveButton(
-            label: 'Terminate Deployment',
-            onPressed: () async {
-              final confirmed = await showRuachConfirmation(
-                context: context,
-                title: 'Terminate Deployment',
-                message:
-                    'This will permanently terminate the deployment and remove it from the terminal. This action cannot be undone.',
-                confirmLabel: 'Terminate',
-                destructive: true,
-              );
-              if (confirmed == true && context.mounted) {
-                await _runControlAction(
-                  () => context.read<DeploymentsProvider>().terminateDeployment(
-                    widget.deploymentId,
-                  ),
-                  label: 'Termination',
-                );
-              }
-            },
-          ),
+            const SizedBox(height: RuachSpacing.sm),
+            if (stoppable) ...[
+              RuachDestructiveButton(
+                label: 'Stop Deployment',
+                onPressed: () => Navigator.pushNamed(
+                  context,
+                  '/stop-confirmation/${widget.deploymentId}',
+                ),
+              ),
+              const SizedBox(height: RuachSpacing.sm),
+            ],
+            // The server ends a deployment from every state but running, and
+            // never straight from running: that one is stopped first.
+            if (d.canTerminate)
+              RuachDestructiveButton(
+                label: 'Terminate Deployment',
+                onPressed: () async {
+                  final confirmed = await showRuachConfirmation(
+                    context: context,
+                    title: 'Terminate Deployment',
+                    message:
+                        'This will permanently terminate the deployment and remove it from the terminal. This action cannot be undone.',
+                    confirmLabel: 'Terminate',
+                    destructive: true,
+                  );
+                  if (confirmed == true && context.mounted) {
+                    await _runControlAction(
+                      () => context
+                          .read<DeploymentsProvider>()
+                          .terminateDeployment(widget.deploymentId),
+                      label: 'Termination',
+                    );
+                  }
+                },
+              ),
+          ],
         ],
       ),
     );

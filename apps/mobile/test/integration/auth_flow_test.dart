@@ -173,6 +173,14 @@ void main() {
       expect(wizard.selectedVersionId, equals('v1'));
       expect(wizard.selectedSymbol, equals('GBPUSD'));
       expect(wizard.selectedTimeframe, equals('H4'));
+      // Selections alone are not complete: without risk limits a deployment
+      // would run unmonitored.
+      expect(wizard.hasRequiredSelections, true);
+      expect(wizard.isComplete, false);
+
+      wizard.setMaxDailyLossInput('500.00');
+      wizard.setMaxAccountDrawdownInput('1000');
+
       expect(wizard.isComplete, true);
     });
 

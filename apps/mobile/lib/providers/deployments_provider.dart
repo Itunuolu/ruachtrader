@@ -55,9 +55,6 @@ class DeploymentsProvider extends ChangeNotifier {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     _loading = true;
     _error = null;
@@ -70,9 +67,6 @@ class DeploymentsProvider extends ChangeNotifier {
         setFileName: setFileName,
         symbol: symbol,
         timeframe: timeframe,
-        riskPolicyId: riskPolicyId,
-        maxDrawdown: maxDrawdown,
-        maxDailyLoss: maxDailyLoss,
       );
       _deployments.add(dep);
       _loading = false;

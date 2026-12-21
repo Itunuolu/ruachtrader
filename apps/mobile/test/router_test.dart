@@ -156,10 +156,25 @@ void main() {
       await tester.tap(find.text('Next'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('GridScalper Pro'));
-      for (var step = 0; step < 5; step++) {
+      // EA -> .set file -> symbol -> timeframe -> risk policy.
+      for (var step = 0; step < 4; step++) {
         await tester.tap(find.text('Next'));
         await tester.pumpAndSettle();
       }
+      // The limits are required before the wizard will call the API at all.
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Max daily loss (account currency)'),
+        '500.00',
+      );
+      await tester.enterText(
+        find.widgetWithText(
+          TextField,
+          'Max account drawdown (account currency)',
+        ),
+        '1000',
+      );
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Create Deployment'));
       await tester.pumpAndSettle();
@@ -181,9 +196,6 @@ class _FailingDeploymentApi extends MockApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     throw Exception('Deployment rejected by the test service');
   }

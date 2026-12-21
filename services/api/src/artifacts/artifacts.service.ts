@@ -380,7 +380,7 @@ export class ArtifactsService {
             scans: { orderBy: { createdAt: 'desc' }, take: 1 },
           },
         },
-        settings: { select: { id: true, fileSizeBytes: true, createdAt: true } },
+        settings: { select: { id: true, fileSizeBytes: true, createdAt: true, sha256: true } },
       },
     });
 
@@ -414,7 +414,17 @@ export class ArtifactsService {
         createdAt: v.createdAt,
         scanResult: v.scans[0]?.result ?? null,
       })),
-      settings: artifact.settings ?? null,
+      // `verified` states the fact the deployment rule is built on (a stored
+      // `sha256`): a client may offer the settings file to a deployment only
+      // when it is true. The stored object key stays out of the response.
+      settings: artifact.settings
+        ? {
+            id: artifact.settings.id,
+            fileSizeBytes: artifact.settings.fileSizeBytes,
+            createdAt: artifact.settings.createdAt,
+            verified: artifact.settings.sha256 !== null,
+          }
+        : null,
     };
   }
 

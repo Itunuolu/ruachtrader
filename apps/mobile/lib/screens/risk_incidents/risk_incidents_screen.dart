@@ -112,11 +112,14 @@ class _RiskIncidentsScreenState extends State<RiskIncidentsScreen> {
     );
   }
 
+  // The server grades an incident LOW, MEDIUM, HIGH or CRITICAL (the model
+  // lower-cases it). Only the last is an error; a breach is never neutral.
   Widget _severityIcon(String severity) {
     switch (severity) {
       case 'critical':
         return const Icon(Icons.error, color: RuachColors.error, size: 24);
-      case 'warning':
+      case 'high':
+      case 'medium':
         return const Icon(
           Icons.warning_amber_rounded,
           color: RuachColors.warning,

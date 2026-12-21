@@ -8,6 +8,8 @@ import {
 // Shared across tests: the declared size is derived from the body so the two
 // can never drift apart.
 const syntheticEa = buildSyntheticEx5();
+// Plain `key=value` lines are the only settings content the server accepts.
+const syntheticSettings = Buffer.from('Lots=0.10\nUseStopLoss=true');
 
 test.describe('Artifact Upload and Scanning', () => {
   test('6. uploads an .ex5 artifact successfully', async ({ api, traderEmail, traderPassword }) => {
@@ -41,7 +43,11 @@ test.describe('Artifact Upload and Scanning', () => {
     expect(verifyRes.status()).toBe(200);
   });
 
-  test('7. uploads optional .set settings file', async ({ api, traderEmail, traderPassword }) => {
+  test('7. uploads and verifies an optional .set settings file', async ({
+    api,
+    traderEmail,
+    traderPassword,
+  }) => {
     await api.register(traderEmail, traderPassword, 'Test Trader');
     await api.login(traderEmail, traderPassword);
 
@@ -50,20 +56,47 @@ test.describe('Artifact Upload and Scanning', () => {
       displayName: 'EA With Settings',
       originalFilename: 'ea.ex5',
       declarationAccepted: true,
-      fileSizeBytes: 512,
+      fileSizeBytes: syntheticEa.length,
     });
+    expect(initRes.status()).toBe(201);
     const initBody = (await initRes.json()) as Record<string, unknown>;
+    const detailPath = `/v1/artifacts/${initBody['id']}`;
 
-    // Upload settings file
-    const settingsRes = await api.post(`/v1/artifacts/${initBody['id']}/settings`, {
+    // Request the settings upload intent
+    const settingsRes = await api.post(`${detailPath}/settings`, {
       originalFilename: 'ea-settings.set',
-      fileSizeBytes: 256,
+      fileSizeBytes: syntheticSettings.length,
     });
-    expect([201, 404]).toContain(settingsRes.status());
-    if (settingsRes.status() === 201) {
-      const settingsBody = (await settingsRes.json()) as Record<string, unknown>;
-      expect(settingsBody['uploadUrl']).toBeDefined();
-    }
+    expect(settingsRes.status()).toBe(201);
+    const settingsBody = (await settingsRes.json()) as Record<string, unknown>;
+    expect(settingsBody['uploadUrl']).toBeDefined();
+    expect(settingsBody).not.toHaveProperty('storageKey');
+
+    // Until the server has hashed the stored file, the detail says the
+    // settings file is not verified, and a deployment must not be offered it.
+    const beforeRes = await api.get(detailPath);
+    expect(beforeRes.status()).toBe(200);
+    const before = (await beforeRes.json()) as Record<string, unknown>;
+    expect(before['settings']).toMatchObject({ verified: false });
+
+    // Upload the file to storage, then let the server verify it: it hashes
+    // the object it finds under its own key, never a key the client sends.
+    const uploadRes = await api.s3Put(
+      settingsBody['uploadUrl'] as string,
+      syntheticSettings,
+      'application/octet-stream',
+    );
+    expect(uploadRes.ok()).toBe(true);
+    const verifyRes = await api.post(`${detailPath}/settings/verify`);
+    expect(verifyRes.status()).toBe(200);
+
+    const detailRes = await api.get(detailPath);
+    const detail = (await detailRes.json()) as Record<string, unknown>;
+    expect(detail['settings']).toMatchObject({
+      verified: true,
+      fileSizeBytes: syntheticSettings.length,
+    });
+    expect(JSON.stringify(detail)).not.toContain('storageKey');
   });
 
   test('8. artifact passes scanning and becomes ready', async ({

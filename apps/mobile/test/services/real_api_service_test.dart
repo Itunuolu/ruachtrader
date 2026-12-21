@@ -490,6 +490,393 @@ void main() {
       ]);
     },
   );
+
+  group('Profile update', () {
+    test(
+      'sends the name and returns the user as the server stored it',
+      () async {
+        final requested = <String>[];
+        final httpClient = MockClient((request) async {
+          requested.add('${request.method} ${request.url.path}');
+          switch (request.url.path) {
+            case '/v1/auth/profile':
+              expect(jsonDecode(request.body), {'displayName': 'Ada'});
+              return http.Response(
+                jsonEncode({'id': 'user-1', 'displayName': 'Ada'}),
+                200,
+              );
+            case '/v1/auth/me':
+              return http.Response(
+                jsonEncode({
+                  'id': 'user-1',
+                  'email': 'ada@example.test',
+                  'displayName': 'Ada',
+                  'emailVerified': true,
+                }),
+                200,
+              );
+            case '/v1/devices/current':
+              return http.Response(
+                jsonEncode({
+                  'data': {
+                    'id': 'device-1',
+                    'status': 'ACTIVE',
+                    'platform': 'android',
+                  },
+                }),
+                200,
+              );
+            default:
+              return http.Response('', 404);
+          }
+        });
+        final service = RealApiService(
+          client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+          storage: SecureStorageService(),
+        );
+
+        final user = await service.updateProfile(displayName: 'Ada');
+
+        expect(requested, [
+          'PATCH /v1/auth/profile',
+          'GET /v1/auth/me',
+          'GET /v1/devices/current',
+        ]);
+        expect(user.id, 'user-1');
+        expect(user.displayName, 'Ada');
+        expect(user.deviceRegistered, isTrue);
+      },
+    );
+
+    test(
+      'a refused update throws and does not report the old name as saved',
+      () async {
+        final requested = <String>[];
+        final httpClient = MockClient((request) async {
+          requested.add(request.url.path);
+          return http.Response(
+            jsonEncode({
+              'error': {'message': 'Display name is not allowed'},
+            }),
+            400,
+          );
+        });
+        final service = RealApiService(
+          client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+          storage: SecureStorageService(),
+        );
+
+        await expectLater(
+          service.updateProfile(displayName: 'Ada'),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'message',
+              contains('Display name is not allowed'),
+            ),
+          ),
+        );
+        expect(requested, ['/v1/auth/profile']);
+      },
+    );
+  });
+
+  group('Deployment risk policy', () {
+    test(
+      'is created against the deployment with both limits as typed',
+      () async {
+        final httpClient = MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(request.url.path, '/v1/deployments/dep-1/risk-policy');
+          expect(jsonDecode(request.body), {
+            'maxDailyLoss': '500.00',
+            'maxAccountDrawdown': '1000',
+          });
+          return http.Response(
+            jsonEncode({
+              'id': 'policy-1',
+              'status': 'ACTIVE',
+              'maxDailyLoss': '500.000000',
+              'maxAccountDrawdown': '1000.000000',
+              'createdAt': '2026-12-21T10:00:00.000Z',
+              'updatedAt': '2026-12-21T10:00:00.000Z',
+            }),
+            201,
+          );
+        });
+        final service = RealApiService(
+          client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+          storage: SecureStorageService(),
+        );
+
+        final policy = await service.createRiskPolicy(
+          'dep-1',
+          maxDailyLoss: '500.00',
+          maxAccountDrawdown: '1000',
+        );
+
+        expect(policy.id, 'policy-1');
+        expect(policy.status, 'active');
+        expect(policy.maxDailyLoss, '500.000000');
+        expect(policy.maxDrawdown, '1000.000000');
+      },
+    );
+
+    test('a refused policy surfaces the server reason', () async {
+      final httpClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'error': {'message': 'Deployment not found'},
+          }),
+          404,
+        );
+      });
+      final service = RealApiService(
+        client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+        storage: SecureStorageService(),
+      );
+
+      await expectLater(
+        service.createRiskPolicy(
+          'dep-1',
+          maxDailyLoss: '500.00',
+          maxAccountDrawdown: '1000',
+        ),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('Deployment not found'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('Artifact settings', () {
+    RealApiService serviceWithSettings(dynamic settings) {
+      final httpClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'id': 'ea-1',
+            'displayName': 'GridScalper Pro',
+            'originalFilename': 'GridScalper_Pro.ex5',
+            'fileSizeBytes': 245760,
+            'status': 'READY',
+            'createdAt': '2026-12-14T10:00:00.000Z',
+            'updatedAt': '2026-12-14T10:00:00.000Z',
+            'settings': settings,
+          }),
+          200,
+        );
+      });
+      return RealApiService(
+        client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+        storage: SecureStorageService(),
+      );
+    }
+
+    const settingsSummary = {
+      'id': 'settings-1',
+      'fileSizeBytes': 27,
+      'createdAt': '2026-12-14T10:05:00.000Z',
+    };
+
+    test('a settings file the server verified counts as available', () async {
+      final artifact = await serviceWithSettings({
+        ...settingsSummary,
+        'verified': true,
+      }).getArtifact('ea-1');
+
+      expect(artifact.hasSettingsFile, isTrue);
+    });
+
+    test('an unverified settings file, or none, does not', () async {
+      final unverified = await serviceWithSettings({
+        ...settingsSummary,
+        'verified': false,
+      }).getArtifact('ea-1');
+      final absent = await serviceWithSettings(null).getArtifact('ea-1');
+
+      expect(unverified.hasSettingsFile, isFalse);
+      expect(absent.hasSettingsFile, isFalse);
+    });
+
+    test(
+      'a list summary, which never carries settings, reports none',
+      () async {
+        final httpClient = MockClient((request) async {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'ea-1',
+                'displayName': 'GridScalper Pro',
+                'status': 'READY',
+                'fileSizeBytes': 245760,
+                'createdAt': '2026-12-14T10:00:00.000Z',
+                'versions': <Object>[],
+              },
+            ]),
+            200,
+          );
+        });
+        final service = RealApiService(
+          client: ApiClient(baseUrl: 'http://test.local', client: httpClient),
+          storage: SecureStorageService(),
+        );
+
+        final artifact = (await service.getArtifacts()).single;
+
+        expect(artifact.hasSettingsFile, isFalse);
+      },
+    );
+  });
+
+  group('Server enumerations', () {
+    RealApiService serviceWith(Object Function(http.Request request) respond) {
+      return RealApiService(
+        client: ApiClient(
+          baseUrl: 'http://test.local',
+          client: MockClient((request) async {
+            return http.Response(jsonEncode(respond(request)), 200);
+          }),
+        ),
+        storage: SecureStorageService(),
+      );
+    }
+
+    test(
+      'a deployment read as the server sends it drives real state',
+      () async {
+        final service = serviceWith(
+          (_) => [
+            {
+              'id': 'dep-1',
+              'status': 'RUNNING',
+              'accountId': 'acct-1',
+              'accountLabel': 'Deriv Demo',
+              'artifactId': 'ea-1',
+              'artifactName': 'GridScalper Pro',
+              'symbol': 'EURUSD',
+              'timeframe': 'H1',
+              'terminalStatus': 'ONLINE',
+              'eaStatus': 'RUNNING',
+              'createdAt': '2026-12-14T10:00:00.000Z',
+              'updatedAt': '2026-12-21T10:00:00.000Z',
+            },
+          ],
+        );
+
+        final deployment = (await service.getDeployments()).single;
+
+        // The screens compare these with lower-case names to decide which
+        // controls to offer.
+        expect(deployment.status, 'running');
+        expect(deployment.terminalStatus, 'online');
+        expect(deployment.eaStatus, 'running');
+        expect(deployment.isActive, isTrue);
+        expect(deployment.isLive, isTrue);
+      },
+    );
+
+    test('an account without a terminal state still parses', () async {
+      final service = serviceWith(
+        (_) => [
+          {
+            'id': 'dep-1',
+            'status': 'PROVISIONING',
+            'accountId': 'acct-1',
+            'artifactId': 'ea-1',
+            'symbol': 'EURUSD',
+            'timeframe': 'H1',
+            'terminalStatus': null,
+            'eaStatus': null,
+            'createdAt': '2026-12-14T10:00:00.000Z',
+            'updatedAt': '2026-12-21T10:00:00.000Z',
+          },
+        ],
+      );
+
+      final deployment = (await service.getDeployments()).single;
+
+      expect(deployment.terminalStatus, isNull);
+      expect(deployment.eaStatus, isNull);
+      expect(deployment.isPending, isTrue);
+    });
+
+    test(
+      'account state is reported in the words the screens compare',
+      () async {
+        const account = {
+          'id': 'acct-1',
+          'accountLabel': 'Deriv Demo',
+          'accountNumber': 12345678,
+          'brokerServer': {'name': 'Deriv-Demo'},
+          'verificationStatus': 'VERIFIED_DEMO',
+          'createdAt': '2026-12-14T10:00:00.000Z',
+        };
+        for (final entry in {
+          'ACTIVE': 'connected',
+          'PENDING': 'connecting',
+          'ERROR': 'error',
+        }.entries) {
+          final service = serviceWith(
+            (_) => [
+              {...account, 'status': entry.key},
+            ],
+          );
+
+          final loaded = (await service.getAccounts()).single;
+
+          expect(loaded.accountStatus, entry.value, reason: entry.key);
+          expect(loaded.verificationStatus, 'verified_demo');
+        }
+      },
+    );
+
+    test(
+      'an incident is open and critical in the lower case the screens use',
+      () async {
+        final service = serviceWith(
+          (request) => switch (request.url.path) {
+            '/v1/deployments/dep-1/risk-incidents' => [
+              {
+                'id': 'incident-1',
+                'incidentType': 'max_daily_loss',
+                'severity': 'CRITICAL',
+                'status': 'OPEN',
+                'message': 'Daily loss 512.50 exceeds limit 500.00',
+                'deploymentId': 'dep-1',
+                'createdAt': '2026-12-21T10:00:00.000Z',
+              },
+            ],
+            '/v1/deployments/dep-1/risk-policy' => {
+              'id': 'policy-1',
+              'status': 'ACTIVE',
+              'maxDailyLoss': '500.000000',
+              'maxAccountDrawdown': '1000.000000',
+              'createdAt': '2026-12-21T09:00:00.000Z',
+              'updatedAt': '2026-12-21T09:00:00.000Z',
+            },
+            _ => <Object>[],
+          },
+        );
+
+        final incident = (await service.getRiskIncidents(
+          deploymentId: 'dep-1',
+        )).single;
+        final policy = (await service.getRiskPolicies(
+          deploymentId: 'dep-1',
+        )).single;
+
+        // Shown as an error rather than in the colour of a resolved incident.
+        expect(incident.status, 'open');
+        expect(incident.severity, 'critical');
+        expect(incident.description, 'Daily loss 512.50 exceeds limit 500.00');
+        expect(policy.status, 'active');
+      },
+    );
+  });
 }
 
 Map<String, dynamic> _chartResult() => {
