@@ -326,11 +326,3 @@ export const createSettingsSchema = z.object({
 });
 
 export type CreateSettingsInput = z.infer<typeof createSettingsSchema>;
-
-export const verifyArtifactSchema = z.object({
-  storageKey: z.string().min(1),
-  expectedSizeBytes: z.number().int().positive(),
-  expectedSha256: z.string().length(64),
-});
-
-export type VerifyArtifactInput = z.infer<typeof verifyArtifactSchema>;

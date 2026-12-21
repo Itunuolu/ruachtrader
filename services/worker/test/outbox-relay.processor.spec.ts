@@ -31,7 +31,12 @@ function createHarness(rows: unknown[]) {
     deleteMany: operation().mockResolvedValue({ count: 0 }),
   };
   const commands = { findMany: operation().mockResolvedValue([]) };
-  const prisma = { outboxMessage: outbox, deploymentCommand: commands } as unknown as PrismaClient;
+  const artifacts = { findMany: operation().mockResolvedValue([]) };
+  const prisma = {
+    outboxMessage: outbox,
+    deploymentCommand: commands,
+    eaArtifact: artifacts,
+  } as unknown as PrismaClient;
   const add = jest
     .fn<(name: string, data: unknown, options: unknown) => Promise<unknown>>()
     .mockResolvedValue('job-id');
@@ -47,6 +52,7 @@ function createHarness(rows: unknown[]) {
     prisma,
     outbox,
     commands,
+    artifacts,
     add,
     getJob,
     logger,
@@ -223,6 +229,30 @@ describe('outbox relay', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(add).toHaveBeenCalledTimes(1);
     expect(result.published).toBe(1);
+  });
+
+  it('puts a published scan request back while its artifact is still scanning', async () => {
+    const { prisma, outbox, artifacts, add, loggerSink, control } = createHarness([]);
+    artifacts.findMany.mockResolvedValue([
+      { versions: [{ id: 'version-1' }, { id: 'version-2' }] },
+    ]);
+
+    await processOutbox(prisma, control, loggerSink, NOW);
+
+    expect(artifacts.findMany).toHaveBeenCalledWith({
+      where: { status: 'SCANNING', updatedAt: { lt: new Date(NOW.getTime() - 60_000) } },
+      select: { versions: { select: { id: true } } },
+      take: 100,
+    });
+    expect(outbox.updateMany).toHaveBeenCalledWith({
+      where: {
+        status: 'PUBLISHED',
+        aggregateType: 'EA_VERSION',
+        aggregateId: { in: ['version-1', 'version-2'] },
+      },
+      data: { status: 'PENDING', availableAt: NOW },
+    });
+    expect(add).not.toHaveBeenCalled();
   });
 
   it('leaves published records alone while no command is stranded', async () => {

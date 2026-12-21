@@ -25,7 +25,8 @@ test.describe('Artifact Upload and Scanning', () => {
     const initBody = (await initRes.json()) as Record<string, unknown>;
     expect(isUuid(initBody['id'] as string)).toBe(true);
     expect(initBody['uploadUrl']).toBeDefined();
-    expect(initBody['storageKey']).toBeDefined();
+    // The object key is internal to storage and is never handed to the client.
+    expect(initBody).not.toHaveProperty('storageKey');
 
     // Step 2: Upload file to S3 presigned URL
     const uploadRes = await api.s3Put(

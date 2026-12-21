@@ -63,12 +63,10 @@ abstract class ApiService {
   Future<void> confirmSettingsUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   });
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   });
   Future<void> deleteArtifact(String id);
 
@@ -564,14 +562,12 @@ class MockApiService implements ApiService {
   Future<void> confirmSettingsUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {}
 
   @override
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     final artifact = EaArtifact(
       id: _id,

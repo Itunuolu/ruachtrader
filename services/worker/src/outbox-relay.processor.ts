@@ -14,6 +14,8 @@ const STUCK_PUBLISHING_AFTER_MS = 60_000;
  * BullMQ ignores a job id it already holds.
  */
 const STRANDED_COMMAND_AFTER_MS = 20_000;
+/** A published scan request whose artifact is still SCANNING after this long lost its job. */
+const STRANDED_SCAN_AFTER_MS = 60_000;
 const FIRST_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 300_000;
 const PUBLISHED_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -83,13 +85,15 @@ export async function publishOutboxRow(
 }
 
 /**
- * Returns published command records to PENDING when their command never left
- * CREATED, so that the relay publishes them again. Nothing else recovers a job
- * the queue accepted and then lost, and that is what keeps a containment
- * command deliverable after a queue outage.
+ * Returns published records to PENDING when the thing they deliver never
+ * happened: a command that never left CREATED, or a scan request whose
+ * artifact is still SCANNING. Nothing else recovers a job the queue accepted
+ * and then lost, and that is what keeps a containment command deliverable
+ * after a queue outage. A scan gets a longer grace because it legitimately
+ * takes longer than a dispatch.
  */
-async function requeueStrandedCommands(prisma: PrismaClient, now: Date): Promise<void> {
-  const stranded = await prisma.deploymentCommand.findMany({
+async function requeueStranded(prisma: PrismaClient, now: Date): Promise<void> {
+  const strandedCommands = await prisma.deploymentCommand.findMany({
     where: {
       status: 'CREATED',
       createdAt: { lt: new Date(now.getTime() - STRANDED_COMMAND_AFTER_MS) },
@@ -97,13 +101,37 @@ async function requeueStrandedCommands(prisma: PrismaClient, now: Date): Promise
     select: { id: true },
     take: RELAY_BATCH_SIZE,
   });
-  if (stranded.length === 0) return;
-  await prisma.outboxMessage.updateMany({
+  if (strandedCommands.length > 0) {
+    await returnToPending(
+      prisma,
+      'DEPLOYMENT_COMMAND',
+      strandedCommands.map((command) => command.id),
+      now,
+    );
+  }
+
+  const scanning = await prisma.eaArtifact.findMany({
     where: {
-      status: 'PUBLISHED',
-      aggregateType: 'DEPLOYMENT_COMMAND',
-      aggregateId: { in: stranded.map((command) => command.id) },
+      status: 'SCANNING',
+      updatedAt: { lt: new Date(now.getTime() - STRANDED_SCAN_AFTER_MS) },
     },
+    select: { versions: { select: { id: true } } },
+    take: RELAY_BATCH_SIZE,
+  });
+  const versionIds = scanning.flatMap((artifact) => artifact.versions.map((version) => version.id));
+  if (versionIds.length > 0) {
+    await returnToPending(prisma, 'EA_VERSION', versionIds, now);
+  }
+}
+
+async function returnToPending(
+  prisma: PrismaClient,
+  aggregateType: 'DEPLOYMENT_COMMAND' | 'EA_VERSION',
+  aggregateIds: readonly string[],
+  now: Date,
+): Promise<void> {
+  await prisma.outboxMessage.updateMany({
+    where: { status: 'PUBLISHED', aggregateType, aggregateId: { in: [...aggregateIds] } },
     data: { status: 'PENDING', availableAt: now },
   });
 }
@@ -111,8 +139,9 @@ async function requeueStrandedCommands(prisma: PrismaClient, now: Date): Promise
 /**
  * Publishes the committed records that are still waiting: rows whose immediate
  * publish failed, rows left PUBLISHING by a process that died between the
- * queue accepting the job and the record being marked, and published command
- * records whose command never left CREATED. Delivery is
+ * queue accepting the job and the record being marked, and published records
+ * whose command never left CREATED or whose scan request never completed.
+ * Delivery is
  * at-least-once, so every consumer must tolerate a repeated job; the stored
  * job id also lets BullMQ collapse a repeat while the first job still exists.
  */
@@ -122,7 +151,7 @@ export async function processOutbox(
   logger: JsonLogger,
   now: Date = new Date(),
 ): Promise<OutboxRelayResult> {
-  await requeueStrandedCommands(prisma, now);
+  await requeueStranded(prisma, now);
   let published = 0;
   let deferred = 0;
   const waiting = await prisma.outboxMessage.findMany({

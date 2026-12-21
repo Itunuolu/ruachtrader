@@ -287,7 +287,6 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
         await arts.confirmSettingsUpload(
           fileName: settingsSelection.name,
           fileSize: settingsBytes.length,
-          storageKey: '',
         );
       }
 
@@ -295,7 +294,6 @@ class _EaUploadScreenState extends State<EaUploadScreen> {
       final artifact = await arts.confirmUpload(
         fileName: name,
         fileSize: bytes.length,
-        storageKey: '',
       );
       uploadedArtifactId = artifact.id;
       if (mounted) {

@@ -252,3 +252,138 @@ describe('EA artifact content admission', () => {
     expect(auditedCalls).not.toContain('kernel32');
   });
 });
+
+function uploadIntentHarness(owner = 'user-1') {
+  const artifact = { id: 'artifact-1', userId: owner, status: 'PENDING' };
+  const prisma = {
+    eaArtifact: {
+      create: jest.fn().mockResolvedValue(artifact),
+      findUnique: jest.fn().mockResolvedValue(artifact),
+    },
+    eaSettingsArtifact: { upsert: jest.fn().mockResolvedValue({ id: 'settings-1' }) },
+  } as unknown as PrismaClient;
+  const audit = { append: jest.fn().mockResolvedValue('audit-1') } as AuditSink;
+  const storage = {
+    createPresignedPutUrl: jest.fn().mockResolvedValue('https://storage.test/put'),
+  } as unknown as StorageService;
+  const service = new ArtifactsService(prisma, audit, {} as Queue, storage);
+  return { service };
+}
+
+describe('upload intents', () => {
+  it('hands out one upload URL and keeps the object key to itself', async () => {
+    const { service } = uploadIntentHarness();
+
+    const intent = await service.createEx5Upload('user-1', {
+      displayName: 'Strategy',
+      originalFilename: 'strategy.ex5',
+      declarationAccepted: true,
+      fileSizeBytes: 1_024,
+    });
+
+    expect(intent).toEqual({
+      id: 'artifact-1',
+      uploadUrl: 'https://storage.test/put',
+      expiresAt: expect.any(String),
+    });
+  });
+
+  it('does the same for the settings upload', async () => {
+    const { service } = uploadIntentHarness();
+
+    const intent = await service.createSettingsUpload('user-1', 'artifact-1', {
+      originalFilename: 'conservative.set',
+      fileSizeBytes: 27,
+    });
+
+    expect(intent).toEqual({
+      id: 'settings-1',
+      uploadUrl: 'https://storage.test/put',
+      expiresAt: expect.any(String),
+    });
+  });
+});
+
+function removalHarness(options: { owner?: string; found?: boolean; removed?: number } = {}) {
+  const prisma = {
+    eaArtifact: {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue(options.found === false ? null : { userId: options.owner ?? 'user-1' }),
+      updateMany: jest.fn().mockResolvedValue({ count: options.removed ?? 1 }),
+    },
+  } as unknown as PrismaClient;
+  const audit = { append: jest.fn().mockResolvedValue('audit-1') } as AuditSink;
+  const service = new ArtifactsService(prisma, audit, {} as Queue, {} as StorageService);
+  return { prisma, audit, service };
+}
+
+describe('artifact removal', () => {
+  const withoutLiveDeployment = {
+    id: 'artifact-1',
+    userId: 'user-1',
+    deployments: { none: { status: { notIn: ['TERMINATED'] } } },
+  };
+
+  it('removes an unused artifact for its owner and records it', async () => {
+    const { prisma, audit, service } = removalHarness();
+
+    await service.removeArtifact('user-1', 'artifact-1');
+
+    expect(prisma.eaArtifact.updateMany).toHaveBeenCalledWith({
+      where: withoutLiveDeployment,
+      data: { status: 'DELETED', deletedAt: expect.any(Date) },
+    });
+    expect(audit.append).toHaveBeenCalledTimes(1);
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'EA_ARTIFACT_DELETED',
+        targetOwnerUserId: 'user-1',
+        outcome: 'SUCCEEDED',
+      }),
+    );
+  });
+
+  it('refuses while a deployment that is not terminated still uses the artifact', async () => {
+    const { audit, service } = removalHarness({ removed: 0 });
+
+    await expect(service.removeArtifact('user-1', 'artifact-1')).rejects.toThrow(
+      'Terminate the deployments using this artifact first',
+    );
+
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'REJECTED',
+        metadataSafe: { reasonCode: 'ARTIFACT_IN_USE' },
+      }),
+    );
+  });
+
+  it('refuses another user without revealing who owns the artifact', async () => {
+    const { prisma, audit, service } = removalHarness({ owner: 'user-2' });
+
+    await expect(service.removeArtifact('user-1', 'artifact-1')).rejects.toThrow();
+
+    expect(prisma.eaArtifact.updateMany).not.toHaveBeenCalled();
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'EA_ARTIFACT_DELETED',
+        actorUserId: 'user-1',
+        outcome: 'REJECTED',
+        metadataSafe: { reasonCode: 'NOT_OWNER' },
+      }),
+    );
+    expect(audit.append).not.toHaveBeenCalledWith(
+      expect.objectContaining({ targetOwnerUserId: 'user-2' }),
+    );
+  });
+
+  it('records nothing for an artifact that does not exist', async () => {
+    const { prisma, audit, service } = removalHarness({ found: false });
+
+    await expect(service.removeArtifact('user-1', 'artifact-1')).rejects.toThrow();
+
+    expect(prisma.eaArtifact.updateMany).not.toHaveBeenCalled();
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+});

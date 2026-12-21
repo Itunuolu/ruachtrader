@@ -201,7 +201,6 @@ void main() {
             jsonEncode({
               'id': 'artifact-1',
               'uploadUrl': 'http://storage.test/ea',
-              'storageKey': 'users/user-1/artifacts/ea.ex5',
             }),
             201,
           );
@@ -214,15 +213,13 @@ void main() {
             jsonEncode({
               'id': 'settings-1',
               'uploadUrl': 'http://storage.test/settings',
-              'storageKey': 'users/user-1/artifacts/settings.set',
             }),
             201,
           );
         case '/v1/artifacts/artifact-1/settings/verify':
-          expect(
-            jsonDecode(request.body),
-            containsPair('storageKey', 'users/user-1/artifacts/settings.set'),
-          );
+          // The API identifies the object through the pending artifact; the
+          // client never sends a storage key.
+          expect(request.body, isEmpty);
           return http.Response(jsonEncode({'id': 'settings-1'}), 200);
         default:
           return http.Response('', 404);
@@ -241,7 +238,6 @@ void main() {
     await service.confirmSettingsUpload(
       fileName: 'conservative.set',
       fileSize: 27,
-      storageKey: '',
     );
 
     expect(settingsUrl, 'http://storage.test/settings');

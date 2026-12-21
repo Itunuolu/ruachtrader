@@ -44,16 +44,16 @@ async function bootstrap(): Promise<void> {
     EA_SCAN_QUEUE,
     async (job) => {
       logger.info('scan_job_received', { jobId: job.id, eaVersionId: job.data.eaVersionId });
-      const scanArgs: {
-        data: { eaVersionId: string; storageKey: string; sha256: string };
-        id?: string;
-      } = {
+      const scanArgs: Parameters<typeof processArtifactScan>[0] = {
         data: {
           eaVersionId: job.data.eaVersionId,
           storageKey: job.data.storageKey,
           sha256: job.data.sha256,
         },
         ...(job.id !== undefined ? { id: job.id } : {}),
+        attemptsMade: job.attemptsMade,
+        // The scan fails closed on its last attempt instead of being retried for good.
+        ...(job.opts.attempts !== undefined ? { attempts: job.opts.attempts } : {}),
       };
       await processArtifactScan(scanArgs);
     },

@@ -64,13 +64,11 @@ class ArtifactsProvider extends ChangeNotifier {
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     try {
       final artifact = await _api.confirmUpload(
         fileName: fileName,
         fileSize: fileSize,
-        storageKey: storageKey,
       );
       _artifacts.add(artifact);
       notifyListeners();
@@ -101,14 +99,9 @@ class ArtifactsProvider extends ChangeNotifier {
   Future<void> confirmSettingsUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     try {
-      await _api.confirmSettingsUpload(
-        fileName: fileName,
-        fileSize: fileSize,
-        storageKey: storageKey,
-      );
+      await _api.confirmSettingsUpload(fileName: fileName, fileSize: fileSize);
     } catch (e) {
       _error = e.toString();
       notifyListeners();

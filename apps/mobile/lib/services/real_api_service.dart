@@ -519,8 +519,6 @@ class RealApiService implements ApiService {
   }
 
   String? _pendingArtifactId;
-  String? _pendingStorageKey;
-  String? _pendingSettingsStorageKey;
 
   @override
   Future<String> getPresignedUploadUrl({
@@ -539,7 +537,6 @@ class RealApiService implements ApiService {
     if (!resp.isSuccess) throw Exception(_err(resp));
     final m = resp.data as Map<String, dynamic>;
     _pendingArtifactId = m['id'] as String;
-    _pendingStorageKey = m['storageKey'] as String;
     return m['uploadUrl'] as String;
   }
 
@@ -558,26 +555,21 @@ class RealApiService implements ApiService {
     );
     if (!resp.isSuccess) throw Exception(_err(resp));
     final m = resp.data as Map<String, dynamic>;
-    _pendingSettingsStorageKey = m['storageKey'] as String;
     return m['uploadUrl'] as String;
   }
 
+  // The API finds the uploaded object through the pending artifact, so the
+  // request carries no storage key and the upload responses return none.
   @override
   Future<void> confirmSettingsUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     final id = _pendingArtifactId;
     if (id == null) {
       throw Exception('No pending upload — start the EA upload first');
     }
-    final key = _pendingSettingsStorageKey ?? storageKey;
-    _pendingSettingsStorageKey = null;
-    final resp = await _client.post(
-      '/v1/artifacts/$id/settings/verify',
-      body: {'storageKey': key, 'expectedSizeBytes': fileSize},
-    );
+    final resp = await _client.post('/v1/artifacts/$id/settings/verify');
     if (!resp.isSuccess) throw Exception(_err(resp));
   }
 
@@ -585,20 +577,13 @@ class RealApiService implements ApiService {
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     final id = _pendingArtifactId;
     if (id == null) {
       throw Exception('No pending upload — call getPresignedUploadUrl first');
     }
     _pendingArtifactId = null;
-    final key = _pendingStorageKey ?? storageKey;
-    _pendingStorageKey = null;
-    _pendingSettingsStorageKey = null;
-    final resp = await _client.post(
-      '/v1/artifacts/$id/verify',
-      body: {'storageKey': key, 'expectedSizeBytes': fileSize},
-    );
+    final resp = await _client.post('/v1/artifacts/$id/verify');
     if (!resp.isSuccess) throw Exception(_err(resp));
     return getArtifact(id);
   }

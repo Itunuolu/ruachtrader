@@ -90,10 +90,12 @@ export class ArtifactsService {
       metadataSafe: { displayName: input.displayName, fileSizeBytes: input.fileSizeBytes },
     });
 
+    // The object key is an internal storage detail and is not returned: the
+    // client uploads through this one URL, and finalization must never take
+    // a key from the client.
     return {
       id: artifact.id,
       uploadUrl,
-      storageKey,
       expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     };
   }
@@ -158,7 +160,6 @@ export class ArtifactsService {
     return {
       id: settings.id,
       uploadUrl,
-      storageKey,
       expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     };
   }
@@ -417,32 +418,75 @@ export class ArtifactsService {
     };
   }
 
+  /**
+   * Removes an artifact from use. The stored objects are kept: physical
+   * deletion waits for an approved retention policy.
+   */
   public async removeArtifact(userId: string, artifactId: string, correlationId?: string) {
     const artifact = await this.prisma.eaArtifact.findUnique({
       where: { id: artifactId },
+      select: { userId: true },
     });
 
     if (!artifact) {
       throw new NotFoundException('Artifact not found');
     }
     if (artifact.userId !== userId) {
+      await this.auditArtifactRemoval(
+        userId,
+        artifactId,
+        undefined,
+        'REJECTED',
+        { reasonCode: 'NOT_OWNER' },
+        correlationId,
+      );
       throw new ForbiddenException();
     }
 
-    await this.prisma.eaArtifact.update({
-      where: { id: artifactId },
+    // The condition is part of the update, so a deployment created between
+    // the lookup and this statement still stops the removal.
+    const removed = await this.prisma.eaArtifact.updateMany({
+      where: {
+        id: artifactId,
+        userId,
+        deployments: { none: { status: { notIn: ['TERMINATED'] } } },
+      },
       data: { status: 'DELETED' as EaArtifactStatus, deletedAt: new Date() },
     });
+    if (removed.count !== 1) {
+      await this.auditArtifactRemoval(
+        userId,
+        artifactId,
+        userId,
+        'REJECTED',
+        { reasonCode: 'ARTIFACT_IN_USE' },
+        correlationId,
+      );
+      throw new ConflictException('Terminate the deployments using this artifact first');
+    }
 
-    await this.auditSink.append({
+    await this.auditArtifactRemoval(userId, artifactId, userId, 'SUCCEEDED', {}, correlationId);
+  }
+
+  private auditArtifactRemoval(
+    userId: string,
+    artifactId: string,
+    ownerUserId: string | undefined,
+    outcome: 'SUCCEEDED' | 'REJECTED',
+    reason: { reasonCode?: string },
+    correlationId?: string,
+  ) {
+    return this.auditSink.append({
       action: 'EA_ARTIFACT_DELETED',
       actorType: 'USER',
       actorUserId: userId,
       targetType: 'EA_ARTIFACT',
-      targetId: artifact.id,
-      targetOwnerUserId: userId,
-      outcome: 'SUCCEEDED',
+      targetId: artifactId,
+      // Left out for a caller who does not own the artifact.
+      ...(ownerUserId !== undefined && { targetOwnerUserId: ownerUserId }),
+      outcome,
       ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: reason,
     });
   }
 
