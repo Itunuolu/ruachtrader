@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  HttpException,
 } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type {
@@ -35,6 +36,26 @@ const SAFETY_COMMANDS = new Set([
   'TERMINATE_DEPLOYMENT',
   'CLOSE_ALL',
 ]);
+
+// Trade-affecting commands stay unreachable through every admission path,
+// including the per-action routes, until the M7 activation gate is approved.
+const ACTIVATION_GATED_COMMANDS = new Set([
+  'START_EA',
+  'ENABLE_AUTOMATED_TRADING',
+  'CLOSE_POSITION',
+  'CLOSE_ALL',
+]);
+
+function commandRefusalReasonCode(error: HttpException): string {
+  if (error instanceof NotFoundException) return 'DEPLOYMENT_NOT_FOUND';
+  if (error instanceof ForbiddenException) return 'COMMAND_FORBIDDEN';
+  if (error instanceof ConflictException) {
+    return error.message.startsWith('M7 activation gate:')
+      ? 'ACTIVATION_GATE_CLOSED'
+      : 'COMMAND_NOT_ADMISSIBLE';
+  }
+  return 'COMMAND_REFUSED';
+}
 
 const COMMAND_STATE_PRECONDITIONS: Record<string, DeploymentStatus[]> = {
   PROVISION: ['PENDING'] as DeploymentStatus[],
@@ -349,6 +370,8 @@ export class DeploymentsService {
     let commandPayload = input.parameters;
     if (input.type === 'START_EA') {
       commandPayload = await this.runtimeManifestPayload(deploymentId, dep.terminalInstanceId);
+    }
+    if (ACTIVATION_GATED_COMMANDS.has(input.type)) {
       await this.assertActivationReadiness(deploymentId, dep.terminalInstanceId);
     }
 
@@ -1110,23 +1133,55 @@ export class DeploymentsService {
   }
 
   public async restartTerminal(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'restarting' };
+    return this.admitControlCommand(userId, deploymentId, 'RESTART_TERMINAL');
   }
 
   public async disableAutomatedTrading(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'disabled' };
+    return this.admitControlCommand(userId, deploymentId, 'DISABLE_AUTOMATED_TRADING');
   }
 
   public async closePosition(userId: string, deploymentId: string, positionId: string) {
-    await this.findById(userId, deploymentId);
+    // Activation-gated, so the position is never reached today. The stable
+    // identifier this command must carry gets built to the CLOSE_POSITION
+    // parameter contract when that gate opens; it is not echoed from the path.
     void positionId;
-    return { status: 'closed' };
+    return this.admitControlCommand(userId, deploymentId, 'CLOSE_POSITION');
   }
 
   public async closeAllPositions(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'closed' };
+    return this.admitControlCommand(userId, deploymentId, 'CLOSE_ALL');
+  }
+
+  // The per-action routes share the generic endpoint's admission path, so a
+  // trader cannot bypass ownership, state, incident, epoch, or activation-gate
+  // checks by choosing a different route. A refused trading-control action is
+  // still an audited action, and a refusal never records the caller as the
+  // owner of a deployment that was not found for them.
+  private async admitControlCommand(
+    userId: string,
+    deploymentId: string,
+    commandType: AdmitCommandInput['type'],
+  ) {
+    try {
+      return await this.admitCommand(userId, deploymentId, {
+        type: commandType,
+        parameters: {},
+      });
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      const notFound = error instanceof NotFoundException;
+      await this.auditSink.append({
+        action: `DEPLOYMENT_COMMAND_${commandType}`,
+        actorType: 'USER',
+        actorUserId: userId,
+        targetType: 'DEPLOYMENT',
+        targetId: deploymentId,
+        ...(notFound ? {} : { targetOwnerUserId: userId }),
+        outcome: 'REJECTED',
+        reasonCode: commandRefusalReasonCode(error),
+        metadataSafe: { commandType, deploymentId, reason: error.message },
+      });
+      throw error;
+    }
   }
 }

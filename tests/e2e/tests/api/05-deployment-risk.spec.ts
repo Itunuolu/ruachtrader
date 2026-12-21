@@ -355,20 +355,33 @@ test.describe('Deployment Lifecycle', () => {
     const dep = (await depRes.json()) as Record<string, unknown>;
     const id = dep['id'] as string;
 
-    const endpoints: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [
+    const readEndpoints: Array<{ method: string; path: string }> = [
       { method: 'GET', path: `/v1/deployments/${id}/positions` },
       { method: 'GET', path: `/v1/deployments/${id}/orders` },
       { method: 'GET', path: `/v1/deployments/${id}/trade-history` },
       { method: 'GET', path: `/v1/deployments/${id}/logs` },
-      { method: 'POST', path: `/v1/deployments/${id}/restart-terminal` },
-      { method: 'POST', path: `/v1/deployments/${id}/disable-automated-trading` },
-      { method: 'POST', path: `/v1/deployments/${id}/positions/dummy-id/close` },
-      { method: 'POST', path: `/v1/deployments/${id}/positions/close-all` },
     ];
 
-    for (const ep of endpoints) {
-      const res = ep.method === 'GET' ? await api.get(ep.path) : await api.post(ep.path, ep.body);
+    for (const ep of readEndpoints) {
+      const res = await api.get(ep.path);
       expect(res.status(), `${ep.method} ${ep.path} should return 200`).toBe(200);
+    }
+
+    // Control routes answer like command admission, never with a canned
+    // success. This deployment is still PENDING, so each control is refused
+    // for its state; close-* is additionally held by the M7 activation gate.
+    const controlRoutes = [
+      `/v1/deployments/${id}/restart-terminal`,
+      `/v1/deployments/${id}/disable-automated-trading`,
+      `/v1/deployments/${id}/positions/dummy-id/close`,
+      `/v1/deployments/${id}/positions/close-all`,
+    ];
+
+    for (const path of controlRoutes) {
+      const res = await api.post(path);
+      expect(res.status(), `POST ${path} should be refused`).toBe(409);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(JSON.stringify(body)).not.toMatch(/"(restarting|disabled|closed)"/);
     }
   });
 

@@ -22,6 +22,34 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
     );
   }
 
+  // Trading-control buttons report the server's answer. A refusal (wrong
+  // state, activation gate, ownership) is shown instead of doing nothing
+  // silently, and an accepted request is described as requested, never as
+  // completed: only the deployment's own state confirms an outcome.
+  Future<void> _runControlAction(
+    Future<bool> Function() action, {
+    required String label,
+  }) async {
+    final requested = await action();
+    if (!mounted) return;
+    final refusal = context
+        .read<DeploymentsProvider>()
+        .error
+        ?.replaceFirst('Exception: ', '')
+        .trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          requested
+              ? '$label requested. It is not confirmed until the deployment reports it.'
+              : (refusal == null || refusal.isEmpty
+                    ? '$label was refused by the server.'
+                    : refusal),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final deps = context.watch<DeploymentsProvider>();
@@ -128,8 +156,11 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
                   confirmLabel: 'Stop',
                 );
                 if (confirmed == true && context.mounted) {
-                  context.read<DeploymentsProvider>().stopDeployment(
-                    widget.deploymentId,
+                  await _runControlAction(
+                    () => context.read<DeploymentsProvider>().stopDeployment(
+                      widget.deploymentId,
+                    ),
+                    label: 'Stop',
                   );
                 }
               },
@@ -170,18 +201,24 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
           RuachSecondaryButton(
             label: 'Restart Terminal',
             icon: const Icon(Icons.restart_alt, size: 18),
-            onPressed: () => context
-                .read<DeploymentsProvider>()
-                .restartTerminal(widget.deploymentId),
+            onPressed: () => _runControlAction(
+              () => context.read<DeploymentsProvider>().restartTerminal(
+                widget.deploymentId,
+              ),
+              label: 'Terminal restart',
+            ),
           ),
           const SizedBox(height: RuachSpacing.sm),
           if (isRunning)
             RuachSecondaryButton(
               label: 'Disable Automated Trading',
               icon: const Icon(Icons.pause, size: 18),
-              onPressed: () => context
-                  .read<DeploymentsProvider>()
-                  .disableAutomatedTrading(widget.deploymentId),
+              onPressed: () => _runControlAction(
+                () => context
+                    .read<DeploymentsProvider>()
+                    .disableAutomatedTrading(widget.deploymentId),
+                label: 'Disabling automated trading',
+              ),
             ),
           const SizedBox(height: RuachSpacing.xl),
           Text('Position Actions', style: RuachTypography.titleMedium(isDark)),
@@ -309,8 +346,11 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
                 destructive: true,
               );
               if (confirmed == true && context.mounted) {
-                context.read<DeploymentsProvider>().terminateDeployment(
-                  widget.deploymentId,
+                await _runControlAction(
+                  () => context.read<DeploymentsProvider>().terminateDeployment(
+                    widget.deploymentId,
+                  ),
+                  label: 'Termination',
                 );
               }
             },

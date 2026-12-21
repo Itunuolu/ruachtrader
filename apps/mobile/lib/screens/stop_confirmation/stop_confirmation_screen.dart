@@ -3,9 +3,40 @@ import 'package:provider/provider.dart';
 import '../../design_system.dart';
 import '../../providers/deployments_provider.dart';
 
-class StopConfirmationScreen extends StatelessWidget {
+class StopConfirmationScreen extends StatefulWidget {
   final String deploymentId;
   const StopConfirmationScreen({super.key, required this.deploymentId});
+
+  @override
+  State<StopConfirmationScreen> createState() => _StopConfirmationScreenState();
+}
+
+class _StopConfirmationScreenState extends State<StopConfirmationScreen> {
+  String? _actionError;
+
+  // Leaving this screen is the only signal that the stop was accepted, so a
+  // refusal has to stay here with the server's reason rather than pop as if
+  // the EA were stopping.
+  Future<void> _stopDeployment() async {
+    final requested = await context.read<DeploymentsProvider>().stopDeployment(
+      widget.deploymentId,
+    );
+    if (!mounted) return;
+    if (requested) {
+      Navigator.pop(context);
+      return;
+    }
+    final error = context
+        .read<DeploymentsProvider>()
+        .error
+        ?.replaceFirst('Exception: ', '')
+        .trim();
+    setState(() {
+      _actionError = error == null || error.isEmpty
+          ? 'The deployment was not stopped. Try again.'
+          : error;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +126,13 @@ class StopConfirmationScreen extends StatelessWidget {
                 ],
               ),
             ),
+            if (_actionError != null) ...[
+              const SizedBox(height: RuachSpacing.md),
+              RuachWarningBanner(
+                severity: RuachBannerSeverity.error,
+                message: _actionError!,
+              ),
+            ],
             const SizedBox(height: RuachSpacing.xxl),
             RuachDestructiveButton(
               label: 'Stop Deployment',
@@ -107,10 +145,7 @@ class StopConfirmationScreen extends StatelessWidget {
                   destructive: true,
                 );
                 if (confirmed == true && context.mounted) {
-                  await context.read<DeploymentsProvider>().stopDeployment(
-                    deploymentId,
-                  );
-                  if (context.mounted) Navigator.pop(context);
+                  await _stopDeployment();
                 }
               },
             ),

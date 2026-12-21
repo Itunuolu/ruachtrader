@@ -223,14 +223,16 @@ export class DeploymentsController {
     return this.deploymentsService.getDeploymentState(user.sub, id);
   }
 
+  // The per-action control routes answer like the generic command endpoint:
+  // 202 with the admitted command, or the refusal that stopped admission.
   @Post(':id/restart-terminal')
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.ACCEPTED)
   public async restartTerminal(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
     return this.deploymentsService.restartTerminal(user.sub, id);
   }
 
   @Post(':id/disable-automated-trading')
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.ACCEPTED)
   public async disableAutomatedTrading(
     @CurrentUser() user: CurrentUserType,
     @Param('id') id: string,
@@ -239,7 +241,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/positions/:positionId/close')
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.ACCEPTED)
   public async closePosition(
     @CurrentUser() user: CurrentUserType,
     @Param('id') id: string,
@@ -249,7 +251,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/positions/close-all')
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.ACCEPTED)
   public async closeAllPositions(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
     return this.deploymentsService.closeAllPositions(user.sub, id);
   }

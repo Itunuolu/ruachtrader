@@ -3,9 +3,41 @@ import 'package:provider/provider.dart';
 import '../../design_system.dart';
 import '../../providers/deployments_provider.dart';
 
-class EmergencyCloseScreen extends StatelessWidget {
+class EmergencyCloseScreen extends StatefulWidget {
   final String deploymentId;
   const EmergencyCloseScreen({super.key, required this.deploymentId});
+
+  @override
+  State<EmergencyCloseScreen> createState() => _EmergencyCloseScreenState();
+}
+
+class _EmergencyCloseScreenState extends State<EmergencyCloseScreen> {
+  String? _actionError;
+
+  // The server refuses close-all unless the deployment can actually close
+  // positions. That refusal is the most important thing this screen can say,
+  // so it stays here with the reason instead of popping as if the positions
+  // were closed.
+  Future<void> _closeAllPositions() async {
+    final requested = await context
+        .read<DeploymentsProvider>()
+        .closeAllPositions(widget.deploymentId);
+    if (!mounted) return;
+    if (requested) {
+      Navigator.pop(context);
+      return;
+    }
+    final error = context
+        .read<DeploymentsProvider>()
+        .error
+        ?.replaceFirst('Exception: ', '')
+        .trim();
+    setState(() {
+      _actionError = error == null || error.isEmpty
+          ? 'Positions were not closed. Try again.'
+          : error;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -46,6 +78,13 @@ class EmergencyCloseScreen extends StatelessWidget {
               message:
                   'All open positions will be closed at current market price.',
             ),
+            if (_actionError != null) ...[
+              const SizedBox(height: RuachSpacing.md),
+              RuachWarningBanner(
+                severity: RuachBannerSeverity.error,
+                message: _actionError!,
+              ),
+            ],
             const SizedBox(height: RuachSpacing.xxl),
             RuachDestructiveButton(
               label: 'Close All Positions',
@@ -59,10 +98,7 @@ class EmergencyCloseScreen extends StatelessWidget {
                   destructive: true,
                 );
                 if (confirmed == true && context.mounted) {
-                  await context.read<DeploymentsProvider>().closeAllPositions(
-                    deploymentId,
-                  );
-                  if (context.mounted) Navigator.pop(context);
+                  await _closeAllPositions();
                 }
               },
             ),
