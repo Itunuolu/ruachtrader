@@ -14,6 +14,7 @@ class DeploymentProgressScreen extends StatefulWidget {
 
 class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
   int _progress = 0;
+  String? _startError;
 
   @override
   void initState() {
@@ -33,13 +34,25 @@ class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
     setState(() => _progress = 3);
     await Future.delayed(const Duration(seconds: 2));
     if (!mounted) return;
-    await context.read<DeploymentsProvider>().startDeployment(
+    final started = await context.read<DeploymentsProvider>().startDeployment(
       widget.deploymentId,
     );
-    if (mounted) {
+    if (!mounted) return;
+    if (started) {
       Navigator.pushReplacementNamed(
         context,
         '/deployment/${widget.deploymentId}',
+      );
+    } else {
+      // Honest outcome: a refused start (unverified account, M7 activation
+      // gate, stale telemetry) must not silently land on the deployment
+      // screen. Stay here with the server message so the trader knows why
+      // the EA did not start and can still open the deployment.
+      final message = context.read<DeploymentsProvider>().error?.trim();
+      setState(
+        () => _startError = message == null || message.isEmpty
+            ? 'The EA could not be started. Open the deployment to review its status, then try again.'
+            : message,
       );
     }
   }
@@ -72,6 +85,22 @@ class _DeploymentProgressScreenState extends State<DeploymentProgressScreen> {
                 _steps[_progress.clamp(0, _steps.length - 1)],
                 style: RuachTypography.titleLarge(isDark),
               ),
+              if (_startError != null) ...[
+                const SizedBox(height: RuachSpacing.lg),
+                RuachWarningBanner(
+                  severity: RuachBannerSeverity.error,
+                  message: _startError!,
+                  onDismiss: () => setState(() => _startError = null),
+                ),
+                const SizedBox(height: RuachSpacing.md),
+                RuachSecondaryButton(
+                  label: 'View Deployment',
+                  onPressed: () => Navigator.pushReplacementNamed(
+                    context,
+                    '/deployment/${widget.deploymentId}',
+                  ),
+                ),
+              ],
               const SizedBox(height: RuachSpacing.xl),
               ...List.generate(
                 _steps.length,

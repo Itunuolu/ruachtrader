@@ -140,9 +140,30 @@ class _ActiveDeploymentScreenState extends State<ActiveDeploymentScreen> {
             RuachPrimaryButton(
               label: 'Start EA',
               icon: const Icon(Icons.play_arrow, size: 18),
-              onPressed: () => context
-                  .read<DeploymentsProvider>()
-                  .startDeployment(widget.deploymentId),
+              onPressed: () async {
+                final started = await context
+                    .read<DeploymentsProvider>()
+                    .startDeployment(widget.deploymentId);
+                if (!context.mounted) return;
+                if (!started) {
+                  // The M7 activation gate and unverified-account refusals
+                  // arrive here. Surface the server message instead of
+                  // staying silent; the deployment stays where it is.
+                  final message = context
+                      .read<DeploymentsProvider>()
+                      .error
+                      ?.trim();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        message == null || message.isEmpty
+                            ? 'The EA could not be started.'
+                            : message,
+                      ),
+                    ),
+                  );
+                }
+              },
             ),
             const SizedBox(height: RuachSpacing.sm),
           ],
