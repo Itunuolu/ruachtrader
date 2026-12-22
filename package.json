@@ -24,6 +24,10 @@
     "apps/admin",
     "tests/e2e"
   ],
+  "overrides": {
+    "effect": "3.22.6",
+    "mysql2": "3.27.0"
+  },
   "scripts": {
     "dev:admin": "node scripts/with-env.mjs npm run dev --workspace @ruach/admin",
     "dev:api": "node scripts/with-env.mjs npm run dev --workspace @ruach/api",
