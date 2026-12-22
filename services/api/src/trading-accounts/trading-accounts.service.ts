@@ -137,11 +137,8 @@ export class TradingAccountsService {
       },
     });
 
-    if (!account) {
+    if (!account || account.userId !== userId) {
       throw new NotFoundException('Trading account not found');
-    }
-    if (account.userId !== userId) {
-      throw new ForbiddenException();
     }
 
     return {
@@ -176,11 +173,8 @@ export class TradingAccountsService {
       include: { credential: true },
     });
 
-    if (!account) {
+    if (!account || account.userId !== userId) {
       throw new NotFoundException('Trading account not found');
-    }
-    if (account.userId !== userId) {
-      throw new ForbiddenException();
     }
 
     const envelope = await this.encryptionProvider.encrypt(input.password, {
@@ -259,11 +253,8 @@ export class TradingAccountsService {
       where: { id: accountId },
     });
 
-    if (!account) {
+    if (!account || account.userId !== userId) {
       throw new NotFoundException('Trading account not found');
-    }
-    if (account.userId !== userId) {
-      throw new ForbiddenException();
     }
 
     await this.prisma.$transaction(async (tx) => {

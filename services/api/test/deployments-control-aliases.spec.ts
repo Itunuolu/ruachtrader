@@ -2,6 +2,7 @@ import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import'
 import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'import' };
 import type { Queue } from 'bullmq';
 import { DeploymentsService } from '../src/deployments/deployments.service';
+import { refusal } from './helpers/refusal';
 import type { AdmitCommandInput } from '../src/deployments/dto/admit-command.dto';
 import {
   createDeploymentSchema,
@@ -33,6 +34,7 @@ function createHarness() {
     riskIncident: { count: jest.fn().mockResolvedValue(0) },
     tradingAccount: { findUnique: jest.fn() },
     eaArtifact: { findUnique: jest.fn() },
+    eaVersion: { findUnique: jest.fn() },
     outboxMessage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     $transaction: jest.fn(async (run: (client: typeof tx) => unknown) => run(tx)),
   } as unknown as PrismaClient;
@@ -704,5 +706,82 @@ describe('Deployment creation input', () => {
     expect(createDeploymentSchema.safeParse({ ...valid, maxDrawdown: '15.00' }).success).toBe(
       false,
     );
+  });
+});
+
+// A deployment is created from an account, an EA and, optionally, a version,
+// each named by the client. One that belongs to another trader is answered
+// exactly as one that does not exist.
+describe('Deployment creation lookups', () => {
+  const otherUserId = '55555555-5555-4555-8555-555555555555';
+  const versionId = '66666666-6666-4666-8666-666666666666';
+  const artifactId = '88888888-8888-4888-8888-888888888888';
+  const input: CreateDeploymentInput = {
+    accountId: userId,
+    artifactId,
+    versionId,
+    symbol: 'EURUSD',
+    timeframe: 'H1',
+  };
+  const account = {
+    id: userId,
+    userId,
+    status: 'ACTIVE',
+    brokerServer: {
+      isDemo: true,
+      name: 'Deriv-Demo',
+      broker: { name: 'Deriv', status: 'ACTIVE' },
+    },
+  };
+  const artifact = { id: artifactId, userId, status: 'READY', settings: {} };
+
+  it('answers another trader account exactly as an absent one', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue({
+      ...account,
+      userId: otherUserId,
+    });
+    const foreign = await refusal(() => service.create(userId, input));
+
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(null);
+    const absent = await refusal(() => service.create(userId, input));
+
+    expect(foreign).toEqual(absent);
+    expect(prisma.eaArtifact.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('answers another trader EA exactly as an absent one', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(account);
+    (prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue({
+      ...artifact,
+      userId: otherUserId,
+    });
+    const foreign = await refusal(() => service.create(userId, input));
+
+    (prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue(null);
+    const absent = await refusal(() => service.create(userId, input));
+
+    expect(foreign).toEqual(absent);
+    expect(prisma.eaVersion.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('answers a version of another EA exactly as an absent one', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(account);
+    (prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue(artifact);
+    (prisma.eaVersion.findUnique as jest.Mock).mockResolvedValue({
+      id: versionId,
+      eaArtifactId: commandId,
+    });
+    const foreign = await refusal(() => service.create(userId, input));
+
+    (prisma.eaVersion.findUnique as jest.Mock).mockResolvedValue(null);
+    const absent = await refusal(() => service.create(userId, input));
+
+    expect(foreign).toEqual(absent);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

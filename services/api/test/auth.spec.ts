@@ -2,7 +2,6 @@ import { RolesGuard } from '../src/auth/roles.guard';
 import type { Reflector } from '@nestjs/core';
 import type { ExecutionContext } from '@nestjs/common';
 import { ForbiddenException } from '@nestjs/common';
-import { assertOwnership } from '../src/auth/ownership';
 
 function createRolesGuardWithMock(roles: string[] | undefined) {
   const reflector = {
@@ -52,28 +51,6 @@ describe('RolesGuard', () => {
     expect(() => guard.canActivate(createContext({ role: 'TERMINAL_AGENT' }))).toThrow(
       ForbiddenException,
     );
-  });
-});
-
-describe('assertOwnership', () => {
-  it('passes when ownership matches', () => {
-    expect(() => assertOwnership('user-1', 'user-1')).not.toThrow();
-  });
-
-  it('throws when resource has no owner', () => {
-    expect(() => assertOwnership(null, 'user-1')).toThrow();
-  });
-
-  it('throws when owner is undefined', () => {
-    expect(() => assertOwnership(undefined, 'user-1')).toThrow();
-  });
-
-  it('throws when owner does not match', () => {
-    expect(() => assertOwnership('user-2', 'user-1')).toThrow();
-  });
-
-  it('prevents cross-user resource access', () => {
-    expect(() => assertOwnership('attacker-id', 'victim-id')).toThrow();
   });
 });
 

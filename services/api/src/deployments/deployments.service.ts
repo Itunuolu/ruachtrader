@@ -183,8 +183,10 @@ export class DeploymentsService {
       where: { id: input.accountId },
       include: { brokerServer: { include: { broker: true } } },
     });
+    // An account, artifact or version of another trader is answered exactly
+    // as an absent one: the API does not reveal that it exists.
     if (!account || account.userId !== userId) {
-      throw new ForbiddenException('Account not found or access denied');
+      throw new NotFoundException('Account not found');
     }
     if (
       account.status === 'REMOVED' ||
@@ -201,7 +203,7 @@ export class DeploymentsService {
       include: { settings: true },
     });
     if (!artifact || artifact.userId !== userId) {
-      throw new ForbiddenException('Artifact not found or access denied');
+      throw new NotFoundException('Artifact not found');
     }
 
     if (artifact.status !== 'READY') {
@@ -215,7 +217,7 @@ export class DeploymentsService {
         where: { id: input.versionId },
       });
       if (!version || version.eaArtifactId !== artifact.id) {
-        throw new ForbiddenException('EA version not found or access denied');
+        throw new NotFoundException('EA version not found');
       }
       eaStorageKey = version.storageKey;
       eaSha256 = version.sha256;

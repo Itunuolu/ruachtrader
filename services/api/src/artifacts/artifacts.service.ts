@@ -2,7 +2,6 @@ import {
   Inject,
   Injectable,
   NotFoundException,
-  ForbiddenException,
   ConflictException,
   BadRequestException,
   UnprocessableEntityException,
@@ -107,11 +106,8 @@ export class ArtifactsService {
     correlationId?: string,
   ) {
     const artifact = await this.prisma.eaArtifact.findUnique({ where: { id: artifactId } });
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Settings can be changed only while the artifact is pending');
@@ -169,8 +165,9 @@ export class ArtifactsService {
       where: { id: artifactId },
       include: { settings: true },
     });
-    if (!artifact) throw new NotFoundException('Artifact not found');
-    if (artifact.userId !== userId) throw new ForbiddenException();
+    if (!artifact || artifact.userId !== userId) {
+      throw new NotFoundException('Artifact not found');
+    }
     if (!artifact.settings) throw new NotFoundException('Settings artifact not found');
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Settings can be verified only while the artifact is pending');
@@ -216,11 +213,8 @@ export class ArtifactsService {
       include: { versions: { orderBy: { createdAt: 'desc' }, take: 1 } },
     });
 
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Artifact is not in PENDING state');
@@ -384,11 +378,8 @@ export class ArtifactsService {
       },
     });
 
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
 
     const downloadUrl =
@@ -441,6 +432,8 @@ export class ArtifactsService {
     if (!artifact) {
       throw new NotFoundException('Artifact not found');
     }
+    // Refused quietly, as an absent artifact would be: a cross-user lookup
+    // must not reveal that the artifact exists. The refusal is still audited.
     if (artifact.userId !== userId) {
       await this.auditArtifactRemoval(
         userId,
@@ -450,7 +443,7 @@ export class ArtifactsService {
         { reasonCode: 'NOT_OWNER' },
         correlationId,
       );
-      throw new ForbiddenException();
+      throw new NotFoundException('Artifact not found');
     }
 
     // The condition is part of the update, so a deployment created between

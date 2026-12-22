@@ -13,6 +13,7 @@ import type { EncryptionProvider } from '@ruach/encryption' with {
 import { computeAccountLoginDigest } from '../src/trading-accounts/demo-attestation';
 import { DemoVerificationService } from '../src/trading-accounts/demo-verification.service';
 import { demoAttestationEnvelopeSchema } from '../src/trading-accounts/dto/demo-verification.dto';
+import { refusal } from './helpers/refusal';
 
 const assignedKey = 'assigned-demo-attestation-test-key-0001';
 const independentKey = 'independent-demo-attestation-key-0002';
@@ -146,9 +147,11 @@ function mockPrisma() {
       }),
     },
     tradingAccount: {
+      findUnique: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    deployment: { findUnique: jest.fn() },
     $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation(
@@ -272,5 +275,80 @@ describe('DemoVerificationService dual Deriv demo attestation', () => {
         signedAttestation('INDEPENDENT_VERIFIER', { sourceHostId: assignedHostId }),
       ),
     ).rejects.toThrow('INDEPENDENT_SOURCE_MISMATCH');
+  });
+});
+
+// A verification challenge is asked for an account and a deployment, each
+// named by the client. Another trader's is answered exactly as an absent one.
+describe('DemoVerificationService challenge lookups', () => {
+  const ownerId = '88888888-8888-4888-8888-888888888888';
+  const otherUserId = '99999999-9999-4999-8999-999999999999';
+  const ownAccount = {
+    id: accountId,
+    userId: ownerId,
+    status: 'PENDING',
+    credential: {},
+    brokerServer: { isDemo: true, name: 'Deriv-Demo', broker: { name: 'Deriv' } },
+  };
+
+  function harness() {
+    const { prisma } = mockPrisma();
+    // A fresh request: nothing stored under this idempotency key.
+    (prisma.demoVerificationChallenge.findUnique as jest.Mock).mockResolvedValue(null);
+    const service = new DemoVerificationService(
+      prisma as unknown as PrismaClient,
+      { append: jest.fn().mockResolvedValue('audit-id') } as unknown as AuditSink,
+      {} as EncryptionProvider,
+    );
+    const ask = () =>
+      service.createChallenge(ownerId, accountId, { deploymentId }, 'challenge-key-0001');
+    return { prisma, ask };
+  }
+
+  it('answers another trader account exactly as an absent one', async () => {
+    const { prisma, ask } = harness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue({
+      ...ownAccount,
+      userId: otherUserId,
+    });
+    const foreign = await refusal(ask);
+
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(null);
+    const absent = await refusal(ask);
+
+    expect(foreign).toEqual(absent);
+    expect(prisma.deployment.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('answers another trader deployment exactly as an absent one', async () => {
+    const { prisma, ask } = harness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(ownAccount);
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue({
+      id: deploymentId,
+      userId: otherUserId,
+      accountId,
+    });
+    const foreign = await refusal(ask);
+
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue(null);
+    const absent = await refusal(ask);
+
+    expect(foreign).toEqual(absent);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('still names the mismatch for a deployment of the same trader on another account', async () => {
+    const { prisma, ask } = harness();
+    (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(ownAccount);
+    (prisma.deployment.findUnique as jest.Mock).mockResolvedValue({
+      id: deploymentId,
+      userId: ownerId,
+      accountId: verifierId,
+    });
+
+    expect(await refusal(ask)).toEqual({
+      status: 403,
+      message: 'Deployment does not belong to this account',
+    });
   });
 });

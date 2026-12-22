@@ -4,6 +4,7 @@ import type { Queue } from 'bullmq';
 import { ArtifactsService } from '../src/artifacts/artifacts.service';
 import type { StorageService } from '../src/artifacts/storage.service';
 import { buildSyntheticEx5, buildSyntheticEx5WithModuleReference } from './helpers/synthetic-ex5';
+import { refusal } from './helpers/refusal';
 
 function harness(body: Buffer, owner = 'user-1') {
   const prisma = {
@@ -411,7 +412,7 @@ function detailHarness(options: { owner?: string; settings?: object | null } = {
     createPresignedGetUrl: jest.fn().mockResolvedValue('https://storage.test/get'),
   } as unknown as StorageService;
   const service = new ArtifactsService(prisma, audit, {} as Queue, storage);
-  return { storage, service };
+  return { prisma, storage, service };
 }
 
 const storedSettings = {
@@ -467,5 +468,73 @@ describe('artifact detail', () => {
 
     await expect(service.getArtifact('user-1', 'artifact-1')).rejects.toThrow();
     expect(storage.createPresignedGetUrl).not.toHaveBeenCalled();
+  });
+});
+
+// The API never reveals that a resource exists for another trader: every
+// lookup answers a foreign artifact exactly as it answers none at all.
+describe('a cross-user lookup is answered as an absent one', () => {
+  const body = Buffer.from('Lots=0.10');
+  const settings = { originalFilename: 'conservative.set', fileSizeBytes: body.length };
+  const caller = 'user-1';
+
+  /** The artifact as stored for `owner`, or not stored at all. */
+  function lookupHarness(owner: string | null) {
+    const found = harness(body, owner ?? 'user-1');
+    if (owner === null) {
+      (found.prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue(null);
+    }
+    return found;
+  }
+
+  it('artifact detail', async () => {
+    const foreign = detailHarness({ owner: 'user-2', settings: storedSettings });
+    const absent = detailHarness();
+    (absent.prisma.eaArtifact.findUnique as jest.Mock).mockResolvedValue(null);
+
+    expect(await refusal(() => foreign.service.getArtifact(caller, 'artifact-1'))).toEqual(
+      await refusal(() => absent.service.getArtifact(caller, 'artifact-1')),
+    );
+  });
+
+  it('asking for a settings upload', async () => {
+    const foreign = lookupHarness('user-2');
+    const absent = lookupHarness(null);
+
+    expect(
+      await refusal(() => foreign.service.createSettingsUpload(caller, 'artifact-1', settings)),
+    ).toEqual(
+      await refusal(() => absent.service.createSettingsUpload(caller, 'artifact-1', settings)),
+    );
+  });
+
+  it('verifying a settings file', async () => {
+    const foreign = lookupHarness('user-2');
+    const absent = lookupHarness(null);
+
+    expect(await refusal(() => foreign.service.verifySettings(caller, 'artifact-1'))).toEqual(
+      await refusal(() => absent.service.verifySettings(caller, 'artifact-1')),
+    );
+  });
+
+  it('verifying the program', async () => {
+    const foreign = lookupHarness('user-2');
+    const absent = lookupHarness(null);
+
+    expect(await refusal(() => foreign.service.verifyEx5(caller, 'artifact-1'))).toEqual(
+      await refusal(() => absent.service.verifyEx5(caller, 'artifact-1')),
+    );
+  });
+
+  it('artifact removal, with the refusal still audited', async () => {
+    const foreign = removalHarness({ owner: 'user-2' });
+    const absent = removalHarness({ found: false });
+
+    expect(await refusal(() => foreign.service.removeArtifact(caller, 'artifact-1'))).toEqual(
+      await refusal(() => absent.service.removeArtifact(caller, 'artifact-1')),
+    );
+    expect(foreign.audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'REJECTED', metadataSafe: { reasonCode: 'NOT_OWNER' } }),
+    );
   });
 });
