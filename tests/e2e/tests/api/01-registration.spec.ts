@@ -102,8 +102,7 @@ test.describe('Token Refresh', () => {
 
 test.describe('Logout', () => {
   test('logs out successfully', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword);
 
     const res = await api.post('/v1/auth/logout');
     expect(res.status()).toBe(204);
@@ -114,8 +113,7 @@ test.describe('Logout', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword);
     await api.post('/v1/auth/logout');
 
     const res = await api.get('/v1/auth/sessions');

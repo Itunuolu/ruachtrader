@@ -30,6 +30,18 @@ export const test = base.extend<TestFixtures>({
 
 export { expect };
 
+/**
+ * Whether staff accounts exist to sign into the dashboard with. Nothing in
+ * the repository creates staff accounts, so routes and pages that need one
+ * are skipped until an operator provides them.
+ */
+export const staffConfigured = [
+  process.env['E2E_ADMIN_EMAIL'],
+  process.env['E2E_ADMIN_PASSWORD'],
+  process.env['E2E_SUPPORT_EMAIL'],
+  process.env['E2E_SUPPORT_PASSWORD'],
+].every((value) => Boolean(value));
+
 export function describeIf(condition: boolean, name: string, fn: () => void): void {
   if (condition) {
     base.describe(name, fn);

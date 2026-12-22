@@ -13,8 +13,7 @@ const syntheticSettings = Buffer.from('Lots=0.10\nUseStopLoss=true');
 
 test.describe('Artifact Upload and Scanning', () => {
   test('6. uploads an .ex5 artifact successfully', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     // Step 1: Initiate upload
     const initRes = await api.post('/v1/artifacts/uploads', {
@@ -48,8 +47,7 @@ test.describe('Artifact Upload and Scanning', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     // Create artifact first
     const initRes = await api.post('/v1/artifacts/uploads', {
@@ -104,8 +102,7 @@ test.describe('Artifact Upload and Scanning', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const initRes = await api.post('/v1/artifacts/uploads', {
       displayName: 'Safe EA',
@@ -135,8 +132,7 @@ test.describe('Artifact Upload and Scanning', () => {
   });
 
   test('lists own artifacts', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/artifacts');
     expect(res.status()).toBe(200);
@@ -149,8 +145,7 @@ test.describe('Artifact Upload and Scanning', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const dllEa = buildSyntheticEx5WithModuleReference('kernel32.dll');
     const initRes = await api.post('/v1/artifacts/uploads', {
@@ -179,8 +174,7 @@ test.describe('Artifact Upload and Scanning', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const filler = Buffer.alloc(2_048, 0xeb);
     const initRes = await api.post('/v1/artifacts/uploads', {
@@ -201,8 +195,7 @@ test.describe('Artifact Upload and Scanning', () => {
   });
 
   test('deletes an artifact', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const initRes = await api.post('/v1/artifacts/uploads', {
       displayName: 'To Delete',

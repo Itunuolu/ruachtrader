@@ -1,5 +1,6 @@
-import { test, expect } from '../../helpers/fixtures';
+import { expect, staffConfigured, test } from '../../helpers/fixtures';
 import { isUuid, waitForCondition } from '../../helpers/api-client';
+import { deployVerifiedEa } from '../../helpers/deployments';
 import { buildSyntheticEx5 } from '../../helpers/synthetic-ex5';
 
 // Shared across tests: the declared size is derived from the body so the two
@@ -14,25 +15,22 @@ test.describe('Deployment Lifecycle', () => {
     adminEmail,
     adminPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
-    // Ensure a broker + server exists (create via admin if needed)
-    const brokersRes = await api.get('/v1/brokers');
-    let brokers = (await brokersRes.json()) as Array<Record<string, unknown>>;
+    // The broker catalog is seed data. Where it is missing it can only be
+    // created by staff, and nothing in the repository creates staff accounts.
+    let brokers = (await (await api.get('/v1/brokers')).json()) as Array<Record<string, unknown>>;
     if (brokers.length === 0) {
-      // Create via admin endpoint — skip if admin login fails
+      test.skip(!staffConfigured, 'E2E staff credentials are not configured');
       await test.step('seed broker via admin', async () => {
-        test.skip(!adminEmail || !adminPassword, 'E2E staff credentials are not configured');
-        await api.loginAsAdmin(adminEmail, adminPassword);
-        const br = await api.post('/v1/admin/brokers', { name: 'E2E Broker' }, { admin: true });
+        await api.login(adminEmail, adminPassword);
+        const br = await api.post('/v1/admin/brokers', { name: 'E2E Broker' });
         if (br.status() === 201) {
           const b = (await br.json()) as Record<string, unknown>;
-          await api.post(
-            `/v1/admin/brokers/${b['id']}/servers`,
-            { name: 'E2E-Demo', isDemo: true },
-            { admin: true },
-          );
+          await api.post(`/v1/admin/brokers/${b['id']}/servers`, {
+            name: 'E2E-Demo',
+            isDemo: true,
+          });
         }
         // Re-login as trader
         await api.login(traderEmail, traderPassword);
@@ -93,14 +91,15 @@ test.describe('Deployment Lifecycle', () => {
     expect(depRes.status()).toBe(201);
     const dep = (await depRes.json()) as Record<string, unknown>;
     expect(isUuid(dep['id'] as string)).toBe(true);
-    expect(dep['status']).toBe('PENDING');
+    // Creation queues provisioning and installation; the deployment is
+    // PROVISIONING until the terminal reports back, and is never started.
+    expect(dep['status']).toBe('PROVISIONING');
     expect(dep['accountLabel']).toBe('E2E Demo');
     expect(dep['artifactName']).toBe('Deployment Test EA');
   });
 
   test('10. trader starts deployment', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     // Create prerequisite data (simplified — reuse same pattern as test 9)
     const br = await api.get('/v1/brokers');
@@ -156,8 +155,7 @@ test.describe('Deployment Lifecycle', () => {
   });
 
   test('11. trader stops deployment', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     // Create deployment
     const br = await api.get('/v1/brokers');
@@ -209,8 +207,7 @@ test.describe('Deployment Lifecycle', () => {
   });
 
   test('12. trader terminates deployment', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const br = await api.get('/v1/brokers');
     const brokers = (await br.json()) as Array<Record<string, unknown>>;
@@ -264,8 +261,7 @@ test.describe('Deployment Lifecycle', () => {
   });
 
   test('13. lists and gets deployment', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const br = await api.get('/v1/brokers');
     const brokers = (await br.json()) as Array<Record<string, unknown>>;
@@ -321,8 +317,7 @@ test.describe('Deployment Lifecycle', () => {
   });
 
   test('14. terminal control endpoints respond', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const br = await api.get('/v1/brokers');
     const brokers = (await br.json()) as Array<Record<string, unknown>>;
@@ -400,8 +395,7 @@ test.describe('Deployment Lifecycle', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const br = await api.get('/v1/brokers');
     const brokers = (await br.json()) as Array<Record<string, unknown>>;
@@ -442,8 +436,7 @@ test.describe('Deployment Lifecycle', () => {
   }) => {
     // Register two users
     const email2 = `e2e-other-${Date.now()}@test.io`;
-    await api.register(traderEmail, traderPassword, 'Alice');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Alice');
 
     const br = await api.get('/v1/brokers');
     const brokers = (await br.json()) as Array<Record<string, unknown>>;
@@ -469,8 +462,7 @@ test.describe('Deployment Lifecycle', () => {
     const init = (await initRes.json()) as Record<string, unknown>;
 
     // Bob tries to use it
-    await api.register(email2, 'BobP@ss1234!', 'Bob');
-    await api.login(email2, 'BobP@ss1234!');
+    await api.signup(email2, 'BobP@ss1234!', 'Bob');
 
     const depRes = await api.post('/v1/deployments', {
       accountId: account['id'],
@@ -478,22 +470,46 @@ test.describe('Deployment Lifecycle', () => {
       symbol: 'EURUSD',
       timeframe: 'H1',
     });
-    // Either 403 (forbidden) or 404 (not found) — both acceptable
-    expect([403, 404]).toContain(depRes.status());
+    // Another trader's artifact is answered exactly as an absent one.
+    expect(depRes.status()).toBe(404);
   });
 });
 
 test.describe('Risk Monitoring', () => {
-  test('17. creates risk policy for deployment', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+  test('17. refuses a policy for a deployment that does not exist', async ({
+    api,
+    traderEmail,
+    traderPassword,
+  }) => {
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
     const res = await api.post('/v1/risk/policies', {
       deploymentId: '00000000-0000-4000-8000-000000000001',
       maxDailyLoss: '500.00',
       maxAccountDrawdown: '20.00',
-      equityFloor: '1000.00',
+    });
+    expect(res.status()).toBe(404);
+  });
+
+  test('creates a policy for an owned deployment and reads it back', async ({
+    api,
+    traderEmail,
+    traderPassword,
+  }) => {
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
+    const deployment = await deployVerifiedEa(api, 'Policy Test EA');
+
+    const res = await api.post(`/v1/deployments/${deployment['id']}/risk-policy`, {
+      maxDailyLoss: '500.00',
+      maxAccountDrawdown: '20.00',
     });
     expect(res.status()).toBe(201);
+    const policy = (await res.json()) as Record<string, unknown>;
+    expect(policy['deploymentId']).toBe(deployment['id']);
+    expect(policy['status']).toBe('ACTIVE');
+
+    const read = await api.get(`/v1/deployments/${deployment['id']}/risk-policy`);
+    expect(read.status()).toBe(200);
+    expect(((await read.json()) as Record<string, unknown>)['deploymentId']).toBe(deployment['id']);
   });
 
   test('18. lists risk incidents requires admin role', async ({
@@ -501,15 +517,13 @@ test.describe('Risk Monitoring', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
     const res = await api.get('/v1/risk/incidents');
     expect(res.status()).toBe(403);
   });
 
   test('19. acknowledge risk incident', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
     const res = await api.post(
       '/v1/risk/incidents/00000000-0000-4000-8000-000000000002/acknowledge',
     );

@@ -12,11 +12,13 @@ export interface AuthTokens {
 
 export class ApiClient {
   private tokens: AuthTokens | null = null;
-  private adminSessionCookie: string | null = null;
 
   public constructor(
     private readonly baseUrl: string,
     private readonly request: APIRequestContext,
+    // The registration mail is read back from the local mail catcher.
+    private readonly mailpitApiUrl = process.env['MAILPIT_API_URL'] ??
+      'http://localhost:8025/api/v1',
   ) {}
 
   // ─── Auth ────────────────────────────────────────────────────────
@@ -25,60 +27,43 @@ export class ApiClient {
     this.tokens = tokens;
   }
 
-  public setAdminSession(cookie: string): void {
-    this.adminSessionCookie = cookie;
-  }
-
   public clearTokens(): void {
     this.tokens = null;
-    this.adminSessionCookie = null;
   }
 
   // ─── Raw request helpers ─────────────────────────────────────────
 
-  public async get(path: string, opts?: { admin?: boolean }): Promise<APIResponse> {
+  public async get(path: string): Promise<APIResponse> {
     return this.request.get(`${this.baseUrl}${path}`, {
-      headers: this.headers(opts),
+      headers: this.headers(),
     });
   }
 
-  public async post(
-    path: string,
-    body?: Record<string, unknown>,
-    opts?: { admin?: boolean },
-  ): Promise<APIResponse> {
+  public async post(path: string, body?: Record<string, unknown>): Promise<APIResponse> {
     return this.request.post(`${this.baseUrl}${path}`, {
-      headers: this.headers(opts),
+      headers: this.headers(),
       data: body,
     });
   }
 
-  public async put(
-    path: string,
-    body?: Record<string, unknown>,
-    opts?: { admin?: boolean },
-  ): Promise<APIResponse> {
+  public async put(path: string, body?: Record<string, unknown>): Promise<APIResponse> {
     return this.request.put(`${this.baseUrl}${path}`, {
-      headers: this.headers(opts),
+      headers: this.headers(),
       data: body,
     });
   }
 
-  public async patch(
-    path: string,
-    body?: Record<string, unknown>,
-    opts?: { admin?: boolean },
-  ): Promise<APIResponse> {
+  public async patch(path: string, body?: Record<string, unknown>): Promise<APIResponse> {
     return this.request.fetch(`${this.baseUrl}${path}`, {
       method: 'PATCH',
-      headers: this.headers(opts),
+      headers: this.headers(),
       data: body,
     });
   }
 
-  public async del(path: string, opts?: { admin?: boolean }): Promise<APIResponse> {
+  public async del(path: string): Promise<APIResponse> {
     return this.request.delete(`${this.baseUrl}${path}`, {
-      headers: this.headers(opts),
+      headers: this.headers(),
     });
   }
 
@@ -122,22 +107,74 @@ export class ApiClient {
     return tokens;
   }
 
-  public async loginAsAdmin(email: string, password: string): Promise<string> {
-    const res = await this.post('/api/auth/login', { email, password }, { admin: true });
-    if (!res.ok()) throw new Error(`Admin login failed: ${res.status()}`);
-    const setCookie = res.headers()['set-cookie'];
-    if (!setCookie) throw new Error('No session cookie returned');
-    this.adminSessionCookie = setCookie;
-    return setCookie;
+  /**
+   * Registers a trader, verifies its email address and signs it in, leaving
+   * the client authenticated as that trader.
+   *
+   * The API only serves a user whose address is verified: a fresh
+   * registration is PENDING_VERIFICATION and, while login still issues tokens
+   * for it, every authenticated route answers 401 until the address is
+   * verified.
+   */
+  public async signup(
+    email: string,
+    password: string,
+    displayName = 'Test Trader',
+  ): Promise<AuthTokens> {
+    await this.registerVerifiedTrader(email, password, displayName);
+    return this.login(email, password);
+  }
+
+  public async registerVerifiedTrader(
+    email: string,
+    password: string,
+    displayName?: string,
+  ): Promise<void> {
+    const res = await this.register(email, password, displayName);
+    if (res.status() !== 201) {
+      throw new Error(`Registration failed: ${res.status()} ${await res.text()}`);
+    }
+    const verified = await this.post('/v1/auth/email-verifications', {
+      token: await this.verificationCode(email),
+    });
+    if (!verified.ok()) {
+      throw new Error(`Email verification failed: ${verified.status()} ${await verified.text()}`);
+    }
+  }
+
+  /**
+   * The verification code the registration mail carries, read from Mailpit.
+   * The mail is sent before registration answers, so this only waits for the
+   * catcher to index it.
+   */
+  public async verificationCode(email: string): Promise<string> {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const search = await this.request.get(
+        `${this.mailpitApiUrl}/search?query=${encodeURIComponent(`to:${email}`)}`,
+      );
+      if (search.ok()) {
+        const { messages } = (await search.json()) as { messages?: Array<{ ID: string }> };
+        const newest = messages?.[0];
+        const message = newest
+          ? await this.request.get(`${this.mailpitApiUrl}/message/${newest.ID}`)
+          : null;
+        if (message?.ok()) {
+          const body = (await message.json()) as { Text?: string };
+          const code = /\b([0-9a-f]{12})\b/iu.exec(body.Text ?? '')?.[1];
+          if (code) return code;
+        }
+      }
+      await sleep(250);
+    }
+    throw new Error(`No verification mail for ${email} reached Mailpit`);
   }
 
   // ─── Private ─────────────────────────────────────────────────────
 
-  private headers(opts?: { admin?: boolean }): Record<string, string> {
+  private headers(): Record<string, string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (opts?.admin && this.adminSessionCookie) {
-      headers['Cookie'] = this.adminSessionCookie;
-    } else if (this.tokens) {
+    if (this.tokens) {
       headers['Authorization'] = `Bearer ${this.tokens.accessToken}`;
     }
     return headers;
