@@ -108,7 +108,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_cpu_high" {
   statistic           = "Average"
   threshold           = 80
   alarm_description   = "RDS CPU > 80% for 15 minutes"
-  alarm_actions       = []  # SNS topic ARN for paging
+  alarm_actions       = [] # SNS topic ARN for paging
 
   dimensions = {
     DBInstanceIdentifier = aws_db_instance.staging.identifier

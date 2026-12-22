@@ -68,13 +68,13 @@ resource "aws_instance" "terminal" {
   vpc_security_group_ids = [local.terminal_slots[count.index].security_group]
 
   user_data_base64 = base64encode(templatefile("${path.module}/userdata.tftpl", {
-    api_endpoint          = "https://${aws_lb.staging.dns_name}"
-    deployment_id         = local.terminal_slots[count.index].deployment_id
-    s3_bucket             = aws_s3_bucket.artifacts.id
-    s3_region             = var.aws_region
-    log_group             = aws_cloudwatch_log_group.terminal_agent.name
-    aws_region            = var.aws_region
-    agent_token_secret    = aws_secretsmanager_secret.terminal_agent.arn
+    api_endpoint       = "https://${aws_lb.staging.dns_name}"
+    deployment_id      = local.terminal_slots[count.index].deployment_id
+    s3_bucket          = aws_s3_bucket.artifacts.id
+    s3_region          = var.aws_region
+    log_group          = aws_cloudwatch_log_group.terminal_agent.name
+    aws_region         = var.aws_region
+    agent_token_secret = aws_secretsmanager_secret.terminal_agent.arn
   }))
 
   root_block_device {

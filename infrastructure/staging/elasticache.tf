@@ -33,30 +33,30 @@ resource "aws_elasticache_parameter_group" "staging" {
 
 # ElastiCache Redis replication group
 resource "aws_elasticache_replication_group" "staging" {
-  replication_group_id          = "ruachtrader-staging-redis"
-  description                   = "RuachTrader staging Redis cluster"
-  engine                        = "redis"
-  engine_version                = "7.1"
-  node_type                     = var.elasticache_node_type
-  num_cache_clusters            = 2
-  multi_az_enabled              = true
-  automatic_failover_enabled    = true
+  replication_group_id       = "ruachtrader-staging-redis"
+  description                = "RuachTrader staging Redis cluster"
+  engine                     = "redis"
+  engine_version             = "7.1"
+  node_type                  = var.elasticache_node_type
+  num_cache_clusters         = 2
+  multi_az_enabled           = true
+  automatic_failover_enabled = true
 
-  subnet_group_name             = aws_elasticache_subnet_group.staging.name
-  security_group_ids            = [aws_security_group.elasticache.id]
-  parameter_group_name          = aws_elasticache_parameter_group.staging.name
+  subnet_group_name    = aws_elasticache_subnet_group.staging.name
+  security_group_ids   = [aws_security_group.elasticache.id]
+  parameter_group_name = aws_elasticache_parameter_group.staging.name
 
-  port                          = 6379
-  at_rest_encryption_enabled    = true
-  transit_encryption_enabled    = true
-  kms_key_id                    = aws_kms_key.staging.arn
+  port                       = 6379
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
+  kms_key_id                 = aws_kms_key.staging.arn
 
-  auto_minor_version_upgrade    = true
-  maintenance_window            = "sun:06:00-sun:07:00"
+  auto_minor_version_upgrade = true
+  maintenance_window         = "sun:06:00-sun:07:00"
 
-  snapshot_retention_limit      = var.backup_retention_days
-  snapshot_window               = "04:00-05:00"
-  snapshot_arns                 = []
+  snapshot_retention_limit = var.backup_retention_days
+  snapshot_window          = "04:00-05:00"
+  snapshot_arns            = []
 
   tags = { Name = "ruachtrader-staging-redis" }
 }

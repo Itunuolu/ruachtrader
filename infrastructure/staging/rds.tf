@@ -45,10 +45,10 @@ resource "aws_db_instance" "staging" {
   engine_version = "17.4"
   instance_class = var.rds_instance_class
 
-  allocated_storage     = var.rds_allocated_storage
-  storage_type          = "gp3"
-  storage_encrypted     = true
-  kms_key_id            = aws_kms_key.staging.arn
+  allocated_storage = var.rds_allocated_storage
+  storage_type      = "gp3"
+  storage_encrypted = true
+  kms_key_id        = aws_kms_key.staging.arn
 
   db_name  = "ruachtrader"
   username = "ruach_staging"
@@ -58,14 +58,14 @@ resource "aws_db_instance" "staging" {
   parameter_group_name   = aws_db_parameter_group.staging.name
   vpc_security_group_ids = [aws_security_group.rds.id]
 
-  multi_az               = true
+  multi_az                = true
   backup_retention_period = var.backup_retention_days
-  backup_window          = "03:00-04:00"
-  maintenance_window     = "sun:05:00-sun:06:00"
+  backup_window           = "03:00-04:00"
+  maintenance_window      = "sun:05:00-sun:06:00"
 
-  copy_tags_to_snapshot = true
-  deletion_protection   = true
-  skip_final_snapshot   = false
+  copy_tags_to_snapshot     = true
+  deletion_protection       = true
+  skip_final_snapshot       = false
   final_snapshot_identifier = "ruachtrader-staging-final-${formatdate("YYYY-MM-DD-hhmm", timestamp())}"
 
   enabled_cloudwatch_logs_exports = [
@@ -73,10 +73,10 @@ resource "aws_db_instance" "staging" {
     "upgrade",
   ]
 
-  performance_insights_enabled    = true
+  performance_insights_enabled          = true
   performance_insights_retention_period = 7
-  monitoring_interval             = 30
-  monitoring_role_arn             = aws_iam_role.rds_enhanced_monitoring.arn
+  monitoring_interval                   = 30
+  monitoring_role_arn                   = aws_iam_role.rds_enhanced_monitoring.arn
 
   tags = { Name = "ruachtrader-staging-rds" }
 }

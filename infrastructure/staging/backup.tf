@@ -42,9 +42,9 @@ resource "aws_backup_vault" "staging" {
 
 # Backup selection: tag-based
 resource "aws_backup_selection" "staging" {
-  name         = "ruachtrader-staging-backup-selection"
-  plan_id      = aws_backup_plan.staging.id
-  resources    = [
+  name    = "ruachtrader-staging-backup-selection"
+  plan_id = aws_backup_plan.staging.id
+  resources = [
     aws_db_instance.staging.arn,
     aws_elasticache_replication_group.staging.arn,
   ]

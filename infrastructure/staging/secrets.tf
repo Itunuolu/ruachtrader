@@ -29,8 +29,8 @@ resource "aws_secretsmanager_secret" "terminal_agent" {
 resource "aws_secretsmanager_secret_version" "terminal_agent" {
   secret_id = aws_secretsmanager_secret.terminal_agent.id
   secret_string = jsonencode({
-    agent_token  = random_password.terminal_agent_token.result
-    signing_key  = random_password.terminal_signing_key.result
+    agent_token = random_password.terminal_agent_token.result
+    signing_key = random_password.terminal_signing_key.result
   })
 }
 
