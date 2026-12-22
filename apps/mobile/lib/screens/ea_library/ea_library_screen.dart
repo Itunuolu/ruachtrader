@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/file_size.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/artifacts_provider.dart';
 
@@ -90,14 +92,15 @@ class _EaLibraryBodyState extends State<_EaLibraryBody> {
                             style: RuachTypography.titleMedium(isDark),
                           ),
                           Text(
-                            '${(a.fileSize / 1024).toStringAsFixed(0)} KB · ${a.versions.length} version(s)',
+                            '${formatArtifactFileSize(a.fileSize)} · '
+                            '${countLabel(a.versions.length, 'version')}',
                             style: RuachTypography.bodySmall(isDark),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: RuachSpacing.sm),
-                    _scanBadge(a.scanStatus, isDark),
+                    RuachScanStatusBadge(scanStatus: a.scanStatus),
                   ],
                 ),
               ),
@@ -105,22 +108,5 @@ class _EaLibraryBodyState extends State<_EaLibraryBody> {
             .toList(),
       ),
     );
-  }
-
-  Widget _scanBadge(String status, bool isDark) {
-    switch (status) {
-      case 'clean':
-        return RuachStatusBadge(label: 'Clean', status: RuachStatus.success);
-      case 'scanning':
-        return RuachStatusBadge(label: 'Scanning', status: RuachStatus.warning);
-      case 'pending':
-        return RuachStatusBadge(label: 'Pending', status: RuachStatus.neutral);
-      case 'infected':
-        return RuachStatusBadge(label: 'Threat', status: RuachStatus.error);
-      case 'error':
-        return RuachStatusBadge(label: 'Error', status: RuachStatus.error);
-      default:
-        return RuachStatusBadge(label: status, status: RuachStatus.neutral);
-    }
   }
 }

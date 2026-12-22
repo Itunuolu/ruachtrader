@@ -2,6 +2,7 @@ import '../models/user.dart';
 import '../models/trading_account.dart';
 import '../models/ea_artifact.dart';
 import '../models/deployment.dart';
+import '../models/deployment_command.dart';
 import '../models/risk_policy.dart';
 import '../models/dashboard_data.dart';
 import '../models/notification_item.dart';
@@ -56,10 +57,17 @@ abstract class ApiService {
     required String fileName,
     required int fileSize,
   });
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  });
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+  });
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   });
   Future<void> deleteArtifact(String id);
 
@@ -81,17 +89,29 @@ abstract class ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   });
-  Future<void> startDeployment(String id);
-  Future<void> stopDeployment(String id);
-  Future<void> restartTerminal(String id);
-  Future<void> disableAutomatedTrading(String id);
-  Future<void> closePosition(String deploymentId, String positionId);
-  Future<void> closeAllPositions(String deploymentId);
-  Future<void> terminateDeployment(String id);
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
+  });
+  // Every control action answers with the command the server admitted. It has
+  // only been requested at that point: the command's own state, read back
+  // until it is final, says what the terminal did with it.
+  Future<DeploymentCommand> startDeployment(String id);
+  Future<DeploymentCommand> stopDeployment(String id);
+  Future<DeploymentCommand> restartTerminal(String id);
+  Future<DeploymentCommand> disableAutomatedTrading(String id);
+  Future<DeploymentCommand> closePosition(
+    String deploymentId,
+    String positionId,
+  );
+  Future<DeploymentCommand> closeAllPositions(String deploymentId);
+  Future<DeploymentCommand> terminateDeployment(String id);
+
+  /// The server's commands for a deployment, newest first.
+  Future<List<DeploymentCommand>> getCommands(String deploymentId);
+  Future<DeploymentCommand> getCommand(String deploymentId, String commandId);
 
   Future<List<Position>> getPositions(String deploymentId);
   Future<List<Order>> getOrders(String deploymentId);
@@ -124,6 +144,7 @@ class MockApiService implements ApiService {
   final _accounts = <TradingAccount>[];
   final _artifacts = <EaArtifact>[];
   final _deployments = <Deployment>[];
+  final _commands = <DeploymentCommand>[];
   final _riskPolicies = <RiskPolicy>[];
   final _incidents = <RiskIncident>[];
   final _notifications = <NotificationItem>[];
@@ -338,7 +359,7 @@ class MockApiService implements ApiService {
     _incidents.add(
       RiskIncident(
         id: 'inc1',
-        severity: 'warning',
+        severity: 'high',
         incidentType: 'drawdown_approaching',
         status: 'acknowledged',
         description:
@@ -546,10 +567,21 @@ class MockApiService implements ApiService {
   }) async => 'https://storage.example.com/upload/${_id}_$fileName';
 
   @override
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  }) async => 'https://storage.example.com/settings/${_id}_$fileName';
+
+  @override
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+  }) async {}
+
+  @override
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     final artifact = EaArtifact(
       id: _id,
@@ -645,9 +677,6 @@ class MockApiService implements ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     final account = _accounts.firstWhere((a) => a.id == accountId);
     final artifact = _artifacts.firstWhere((a) => a.id == artifactId);
@@ -662,7 +691,6 @@ class MockApiService implements ApiService {
       setFileName: setFileName,
       symbol: symbol,
       timeframe: timeframe,
-      riskPolicyId: riskPolicyId,
       createdAt: DateTime.now(),
       updatedAt: DateTime.now(),
     );
@@ -671,7 +699,41 @@ class MockApiService implements ApiService {
   }
 
   @override
-  Future<void> startDeployment(String id) async {
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
+  }) async {
+    final policy = RiskPolicy(
+      id: _id,
+      name: 'Deployment limits',
+      status: 'active',
+      maxDrawdown: maxAccountDrawdown,
+      maxDailyLoss: maxDailyLoss,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    _riskPolicies.add(policy);
+    return policy;
+  }
+
+  /// Records an admitted command as the fake server would: already finished.
+  DeploymentCommand _admit(String deploymentId, String type) {
+    final now = DateTime.now();
+    final command = DeploymentCommand(
+      id: _id,
+      deploymentId: deploymentId,
+      commandType: type,
+      status: 'succeeded',
+      issuedAt: now,
+      completedAt: now,
+    );
+    _commands.add(command);
+    return command;
+  }
+
+  @override
+  Future<DeploymentCommand> startDeployment(String id) async {
     final idx = _deployments.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _deployments[idx] = _deployments[idx].copyWith(
@@ -680,10 +742,11 @@ class MockApiService implements ApiService {
         eaStatus: 'starting',
       );
     }
+    return _admit(id, 'START_EA');
   }
 
   @override
-  Future<void> stopDeployment(String id) async {
+  Future<DeploymentCommand> stopDeployment(String id) async {
     final idx = _deployments.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _deployments[idx] = _deployments[idx].copyWith(
@@ -691,34 +754,41 @@ class MockApiService implements ApiService {
         eaStatus: 'stopped',
       );
     }
+    return _admit(id, 'STOP_EA');
   }
 
   @override
-  Future<void> restartTerminal(String id) async {
+  Future<DeploymentCommand> restartTerminal(String id) async {
     final idx = _deployments.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _deployments[idx] = _deployments[idx].copyWith(
         terminalStatus: 'restarting',
       );
     }
+    return _admit(id, 'RESTART_TERMINAL');
   }
 
   @override
-  Future<void> disableAutomatedTrading(String id) async {
+  Future<DeploymentCommand> disableAutomatedTrading(String id) async {
     final idx = _deployments.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _deployments[idx] = _deployments[idx].copyWith(eaStatus: 'disabled');
     }
+    return _admit(id, 'DISABLE_AUTOMATED_TRADING');
   }
 
   @override
-  Future<void> closePosition(String deploymentId, String positionId) async {}
+  Future<DeploymentCommand> closePosition(
+    String deploymentId,
+    String positionId,
+  ) async => _admit(deploymentId, 'CLOSE_POSITION');
 
   @override
-  Future<void> closeAllPositions(String deploymentId) async {}
+  Future<DeploymentCommand> closeAllPositions(String deploymentId) async =>
+      _admit(deploymentId, 'CLOSE_ALL');
 
   @override
-  Future<void> terminateDeployment(String id) async {
+  Future<DeploymentCommand> terminateDeployment(String id) async {
     final idx = _deployments.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _deployments[idx] = _deployments[idx].copyWith(
@@ -726,7 +796,20 @@ class MockApiService implements ApiService {
         eaStatus: 'stopped',
       );
     }
+    return _admit(id, 'TERMINATE_DEPLOYMENT');
   }
+
+  @override
+  Future<List<DeploymentCommand>> getCommands(String deploymentId) async =>
+      _commands.reversed.where((c) => c.deploymentId == deploymentId).toList();
+
+  @override
+  Future<DeploymentCommand> getCommand(String deploymentId, String commandId) =>
+      Future.value(
+        _commands.firstWhere(
+          (c) => c.id == commandId && c.deploymentId == deploymentId,
+        ),
+      );
 
   @override
   Future<List<Position>> getPositions(String deploymentId) async => [

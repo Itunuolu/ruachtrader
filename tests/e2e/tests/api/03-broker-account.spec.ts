@@ -1,10 +1,12 @@
-import { test, expect } from '../../helpers/fixtures';
+import { describeIf, expect, staffConfigured, test } from '../../helpers/fixtures';
 import { isUuid } from '../../helpers/api-client';
 
-test.describe('Broker Administration', () => {
+// The API's staff routes take a staff access token from the same login route
+// as a trader's; nothing in the repository creates staff accounts, so this
+// runs only where an operator has provided them.
+describeIf(staffConfigured, 'Broker Administration (staff)', () => {
   test('4. admin creates a broker and demo server', async ({ api, adminEmail, adminPassword }) => {
-    // Login as admin
-    await api.loginAsAdmin(adminEmail, adminPassword);
+    await api.login(adminEmail, adminPassword);
 
     // Create broker
     const brokerRes = await api.post('/v1/admin/brokers', { name: 'Demo Broker Inc.' });
@@ -25,10 +27,11 @@ test.describe('Broker Administration', () => {
     expect(server['name']).toBe('DemoServer01');
     expect(server['isDemo']).toBe(true);
   });
+});
 
+test.describe('Broker Administration', () => {
   test('lists brokers as authenticated trader', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/brokers');
     expect(res.status()).toBe(200);
@@ -37,8 +40,7 @@ test.describe('Broker Administration', () => {
   });
 
   test('rejects broker creation by non-admin', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.post('/v1/admin/brokers', { name: 'Rogue Broker' });
     expect(res.status()).toBe(403);
@@ -47,8 +49,7 @@ test.describe('Broker Administration', () => {
 
 test.describe('Trading Accounts', () => {
   test('5. trader adds a demo trading account', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     // Need a broker server first
     const brokersRes = await api.get('/v1/brokers');
@@ -70,12 +71,13 @@ test.describe('Trading Accounts', () => {
     const account = (await res.json()) as Record<string, unknown>;
     expect(isUuid(account['id'] as string)).toBe(true);
     expect(account['accountLabel']).toBe('Demo Account');
-    expect(account['status']).toBe('ACTIVE');
+    // An account stays PENDING until the terminal has attested that it is a
+    // demo account; only then does it become ACTIVE.
+    expect(account['status']).toBe('PENDING');
   });
 
   test('rejects duplicate account number', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const brokersRes = await api.get('/v1/brokers');
     const brokers = (await brokersRes.json()) as Array<Record<string, unknown>>;
@@ -99,8 +101,7 @@ test.describe('Trading Accounts', () => {
   });
 
   test('lists own trading accounts', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/trading-accounts');
     expect(res.status()).toBe(200);

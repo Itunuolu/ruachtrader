@@ -6,6 +6,7 @@ class ArtifactsProvider extends ChangeNotifier {
   final ApiService _api;
   List<EaArtifact> _artifacts = [];
   EaArtifact? _selected;
+  final Set<String> _detailLoadedIds = {};
   bool _loading = false;
   String? _error;
 
@@ -15,6 +16,11 @@ class ArtifactsProvider extends ChangeNotifier {
   EaArtifact? get selected => _selected;
   bool get loading => _loading;
   String? get error => _error;
+
+  /// True once [selectArtifact] has fetched the detail for [id]. Only detail
+  /// responses carry the settings information, so list data cannot answer
+  /// questions like "does this EA have a verified .set file".
+  bool isDetailLoaded(String id) => _detailLoadedIds.contains(id);
 
   Future<void> loadArtifacts() async {
     _loading = true;
@@ -32,6 +38,7 @@ class ArtifactsProvider extends ChangeNotifier {
   Future<void> selectArtifact(String id) async {
     try {
       _selected = await _api.getArtifact(id);
+      _detailLoadedIds.add(id);
       final index = _artifacts.indexWhere((artifact) => artifact.id == id);
       if (index >= 0) {
         _artifacts[index] = _selected!;
@@ -64,17 +71,44 @@ class ArtifactsProvider extends ChangeNotifier {
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     try {
       final artifact = await _api.confirmUpload(
         fileName: fileName,
         fileSize: fileSize,
-        storageKey: storageKey,
       );
       _artifacts.add(artifact);
       notifyListeners();
       return artifact;
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<String> getPresignedSettingsUrl({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    try {
+      return await _api.getPresignedSettingsUploadUrl(
+        fileName: fileName,
+        fileSize: fileSize,
+      );
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    try {
+      await _api.confirmSettingsUpload(fileName: fileName, fileSize: fileSize);
     } catch (e) {
       _error = e.toString();
       notifyListeners();

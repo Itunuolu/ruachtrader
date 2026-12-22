@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/formatters.dart';
 import '../../design_system.dart';
 import '../../providers/accounts_provider.dart';
 
@@ -60,7 +61,8 @@ class _AccountMetricsScreenState extends State<AccountMetricsScreen> {
               const SizedBox(width: RuachSpacing.sm),
               if (a.lastHeartbeat != null)
                 Text(
-                  'Last heartbeat: ${_formatTime(a.lastHeartbeat!)}',
+                  'Last heartbeat: '
+                  '${formatRelativeTime(a.lastHeartbeat!, withSeconds: true)}',
                   style: RuachTypography.bodySmall(isDark),
                 ),
             ],
@@ -71,9 +73,9 @@ class _AccountMetricsScreenState extends State<AccountMetricsScreen> {
           RuachCard(
             child: Column(
               children: [
-                _row('Type', a.accountType ?? '—', isDark),
-                _row('Broker', a.broker, isDark),
-                _row('Currency', a.currency ?? '—', isDark),
+                RuachDetailRow(label: 'Type', value: a.accountType ?? '—'),
+                RuachDetailRow(label: 'Broker', value: a.broker),
+                RuachDetailRow(label: 'Currency', value: a.currency ?? '—'),
               ],
             ),
           ),
@@ -169,7 +171,7 @@ class _AccountMetricsScreenState extends State<AccountMetricsScreen> {
             const SizedBox(height: RuachSpacing.sm),
             RuachCard(
               child: Text(
-                _formatTime(a.lastSnapshot!),
+                formatRelativeTime(a.lastSnapshot!, withSeconds: true),
                 style: RuachTypography.bodyMedium(isDark),
               ),
             ),
@@ -177,24 +179,5 @@ class _AccountMetricsScreenState extends State<AccountMetricsScreen> {
         ],
       ),
     );
-  }
-
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xxs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
-
-  String _formatTime(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
   }
 }

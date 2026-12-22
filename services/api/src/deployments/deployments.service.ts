@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  HttpException,
 } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type {
@@ -12,12 +13,22 @@ import type {
   Prisma,
   DeploymentStatus,
   CommandStatus,
+  DeploymentCommand,
   RiskPolicyStatus,
+  OutboxMessage,
 } from '@ruach/database' with {
   'resolution-mode': 'import',
 };
 import type { AuditSink } from '@ruach/audit';
+import { JsonLogger } from '@ruach/observability';
 import { DI_TOKENS } from '../common/di-tokens.js';
+import {
+  CONTROL_QUEUE_NAME,
+  commandOutboxData,
+  publishOutboxRecord,
+  toOutboxRecord,
+  type OutboxJobOptions,
+} from '../common/outbox.js';
 import type { CreateDeploymentInput } from './dto/create-deployment.dto.js';
 import type { AdmitCommandInput } from './dto/admit-command.dto.js';
 import type { UpdateRiskPolicyInput, CreateRiskPolicyInput } from './dto/risk-policy.dto.js';
@@ -36,6 +47,53 @@ const SAFETY_COMMANDS = new Set([
   'CLOSE_ALL',
 ]);
 
+// Trade-affecting commands stay unreachable through every admission path,
+// including the per-action routes, until the M7 activation gate is approved.
+const ACTIVATION_GATED_COMMANDS = new Set([
+  'START_EA',
+  'ENABLE_AUTOMATED_TRADING',
+  'CLOSE_POSITION',
+  'CLOSE_ALL',
+]);
+
+function commandRefusalReasonCode(error: HttpException): string {
+  if (error instanceof NotFoundException) return 'DEPLOYMENT_NOT_FOUND';
+  if (error instanceof ForbiddenException) return 'COMMAND_FORBIDDEN';
+  if (error instanceof ConflictException) {
+    return error.message.startsWith('M7 activation gate:')
+      ? 'ACTIVATION_GATE_CLOSED'
+      : 'COMMAND_NOT_ADMISSIBLE';
+  }
+  return 'COMMAND_REFUSED';
+}
+
+// What a client may see about a command: its identity, its type, where it is
+// in its life, and the explanation of its outcome. The stored row also holds
+// what only the terminal agent and the control plane need: the payload with
+// its internal object keys, the signature and nonce that authenticate the
+// command to the agent, the idempotency key, the claim lease, the epochs and
+// fences, and the agent's raw result.
+function clientCommand(command: DeploymentCommand) {
+  return {
+    id: command.id,
+    deploymentId: command.deploymentId,
+    commandType: command.commandType,
+    status: command.status,
+    actorType: command.actorType,
+    issuedAt: command.issuedAt,
+    notBefore: command.notBefore,
+    expiresAt: command.expiresAt,
+    claimedAt: command.claimedAt,
+    executingAt: command.executingAt,
+    outcomeUnknownAt: command.outcomeUnknownAt,
+    completedAt: command.completedAt,
+    createdAt: command.createdAt,
+    attemptCount: command.attemptCount,
+    errorMessage: command.errorMessage,
+    correlationId: command.correlationId,
+  };
+}
+
 const COMMAND_STATE_PRECONDITIONS: Record<string, DeploymentStatus[]> = {
   PROVISION: ['PENDING'] as DeploymentStatus[],
   INSTALL_EA: ['PENDING'] as DeploymentStatus[],
@@ -48,7 +106,37 @@ const COMMAND_STATE_PRECONDITIONS: Record<string, DeploymentStatus[]> = {
   CLOSE_POSITION: ['RUNNING'] as DeploymentStatus[],
   CLOSE_ALL: ['RUNNING', 'QUARANTINED'] as DeploymentStatus[],
   COLLECT_SNAPSHOT: ['RUNNING', 'STOPPED'] as DeploymentStatus[],
-  TERMINATE_DEPLOYMENT: ['RUNNING', 'STOPPED', 'QUARANTINED'] as DeploymentStatus[],
+  // The approved graph ends a deployment from created, ready, stopped, failed,
+  // degraded or quarantined, and never straight from RUNNING: stop first. A
+  // deployment is created directly in PROVISIONING and nothing yet moves an
+  // unclaimed provisioning to FAILED, so it stays terminable here rather than
+  // stranding the trader's single deployment.
+  TERMINATE_DEPLOYMENT: [
+    'PENDING',
+    'PROVISIONING',
+    'STOPPED',
+    'QUARANTINED',
+    'FAILED',
+  ] as DeploymentStatus[],
+};
+
+// Trader-facing wording for the two refusals the app shows most often. Every
+// other command falls back to the generic state message.
+const COMMAND_UNAVAILABLE_MESSAGE: Record<string, string> = {
+  START_EA: 'EA can start only after demo verification and installation',
+  STOP_EA: 'EA is not running',
+};
+
+const ADMITTED_COMMAND_JOB_OPTIONS: OutboxJobOptions = {
+  removeOnComplete: true,
+  removeOnFail: false,
+};
+
+const PROVISIONING_JOB_OPTIONS: OutboxJobOptions = {
+  attempts: 20,
+  backoff: { type: 'exponential', delay: 1_000 },
+  removeOnComplete: true,
+  removeOnFail: false,
 };
 
 @Injectable()
@@ -58,6 +146,19 @@ export class DeploymentsService {
     @Inject(DI_TOKENS.AUDIT_SINK) private readonly auditSink: AuditSink,
     @Inject(DI_TOKENS.CONTROL_QUEUE) private readonly controlQueue: Queue,
   ) {}
+
+  private readonly logger = new JsonLogger('ruach-api');
+
+  // Called after the transaction that wrote the record. A queue outage here
+  // only delays the job: the worker's outbox relay republishes from the row.
+  private publishOutbox(row: OutboxMessage) {
+    return publishOutboxRecord(
+      this.prisma,
+      { [CONTROL_QUEUE_NAME]: this.controlQueue },
+      toOutboxRecord(row),
+      this.logger,
+    );
+  }
 
   private async fetchWithIncludes(id: string) {
     return this.prisma.deployment.findUnique({
@@ -82,8 +183,10 @@ export class DeploymentsService {
       where: { id: input.accountId },
       include: { brokerServer: { include: { broker: true } } },
     });
+    // An account, artifact or version of another trader is answered exactly
+    // as an absent one: the API does not reveal that it exists.
     if (!account || account.userId !== userId) {
-      throw new ForbiddenException('Account not found or access denied');
+      throw new NotFoundException('Account not found');
     }
     if (
       account.status === 'REMOVED' ||
@@ -100,7 +203,7 @@ export class DeploymentsService {
       include: { settings: true },
     });
     if (!artifact || artifact.userId !== userId) {
-      throw new ForbiddenException('Artifact not found or access denied');
+      throw new NotFoundException('Artifact not found');
     }
 
     if (artifact.status !== 'READY') {
@@ -114,7 +217,7 @@ export class DeploymentsService {
         where: { id: input.versionId },
       });
       if (!version || version.eaArtifactId !== artifact.id) {
-        throw new ForbiddenException('EA version not found or access denied');
+        throw new NotFoundException('EA version not found');
       }
       eaStorageKey = version.storageKey;
       eaSha256 = version.sha256;
@@ -176,54 +279,31 @@ export class DeploymentsService {
           idempotencyKeyHash: `install-ea-${created.id}`,
         },
       });
-      return {
-        deployment: created,
-        provisionCommandId: provisionCommand.id,
-        installCommandId: installCommand.id,
-      };
+      const outbox = [
+        await tx.outboxMessage.create({
+          data: commandOutboxData(
+            provisionCommand.id,
+            created.id,
+            'PROVISION',
+            PROVISIONING_JOB_OPTIONS,
+          ),
+        }),
+        await tx.outboxMessage.create({
+          data: commandOutboxData(
+            installCommand.id,
+            created.id,
+            'INSTALL_EA',
+            PROVISIONING_JOB_OPTIONS,
+          ),
+        }),
+      ];
+      return { deployment: created, outbox };
     });
 
-    await Promise.all([
-      this.controlQueue.add(
-        'provision',
-        {
-          commandId: creation.provisionCommandId,
-          deploymentId: creation.deployment.id,
-          commandType: 'PROVISION',
-        },
-        {
-          jobId: `provision-${creation.deployment.id}`,
-          attempts: 20,
-          backoff: { type: 'exponential', delay: 1000 },
-          removeOnComplete: true,
-          removeOnFail: false,
-        },
-      ),
-      this.controlQueue.add(
-        'install-ea',
-        {
-          commandId: creation.installCommandId,
-          deploymentId: creation.deployment.id,
-          commandType: 'INSTALL_EA',
-        },
-        {
-          jobId: `install-ea-${creation.deployment.id}`,
-          attempts: 20,
-          backoff: { type: 'exponential', delay: 1000 },
-          removeOnComplete: true,
-          removeOnFail: false,
-        },
-      ),
-    ]);
-
-    if (input.riskPolicyId) {
-      const policy = await this.prisma.riskPolicy.findUnique({ where: { id: input.riskPolicyId } });
-      if (policy && policy.deploymentId === null) {
-        await this.prisma.riskPolicy.update({
-          where: { id: input.riskPolicyId },
-          data: { deploymentId: creation.deployment.id },
-        });
-      }
+    // Both commands are committed together with the records that deliver
+    // them, so a queue outage at this point only delays provisioning.
+    for (const record of creation.outbox) {
+      await this.publishOutbox(record);
     }
 
     await this.auditSink.append({
@@ -275,7 +355,55 @@ export class DeploymentsService {
     return this.findById(userId, deploymentId);
   }
 
+  // Every route that admits a command goes through here, so ownership, state,
+  // incident, safety-epoch, activation-gate, event and audit rules cannot be
+  // bypassed by choosing a different route. A refused command is an audited
+  // action, and a refusal never records the caller as the owner of a
+  // deployment that was not found for them.
   public async admitCommand(
+    userId: string,
+    deploymentId: string,
+    input: AdmitCommandInput,
+    idempotencyKey?: string,
+  ) {
+    try {
+      return await this.admitOwnedCommand(userId, deploymentId, input, idempotencyKey);
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      await this.auditCommandRefusal(userId, deploymentId, input.type, error);
+      throw error;
+    }
+  }
+
+  private async auditCommandRefusal(
+    userId: string,
+    deploymentId: string,
+    requestedType: string,
+    error: HttpException,
+  ) {
+    // An unrecognised type is client text and never reaches the audit record.
+    const knownType = Object.hasOwn(COMMAND_STATE_PRECONDITIONS, requestedType)
+      ? requestedType
+      : 'UNKNOWN';
+    const notFound = error instanceof NotFoundException;
+    await this.auditSink.append({
+      action: `DEPLOYMENT_COMMAND_${knownType}`,
+      actorType: 'USER',
+      actorUserId: userId,
+      targetType: 'DEPLOYMENT',
+      targetId: deploymentId,
+      ...(notFound ? {} : { targetOwnerUserId: userId }),
+      outcome: 'REJECTED',
+      reasonCode: commandRefusalReasonCode(error),
+      metadataSafe: {
+        commandType: knownType,
+        deploymentId,
+        reason: knownType === 'UNKNOWN' ? 'Unknown command type' : error.message,
+      },
+    });
+  }
+
+  private async admitOwnedCommand(
     userId: string,
     deploymentId: string,
     input: AdmitCommandInput,
@@ -286,14 +414,17 @@ export class DeploymentsService {
       throw new NotFoundException('Deployment not found');
     }
 
-    const allowedStates = COMMAND_STATE_PRECONDITIONS[input.type];
+    const allowedStates = Object.hasOwn(COMMAND_STATE_PRECONDITIONS, input.type)
+      ? COMMAND_STATE_PRECONDITIONS[input.type]
+      : undefined;
     if (!allowedStates) {
       throw new ForbiddenException(`Unknown command type: ${input.type}`);
     }
 
     if (!allowedStates.includes(dep.status as DeploymentStatus)) {
       throw new ConflictException(
-        `Command ${input.type} not allowed in deployment state ${dep.status}`,
+        COMMAND_UNAVAILABLE_MESSAGE[input.type] ??
+          `Command ${input.type} not allowed in deployment state ${dep.status}`,
       );
     }
 
@@ -349,6 +480,8 @@ export class DeploymentsService {
     let commandPayload = input.parameters;
     if (input.type === 'START_EA') {
       commandPayload = await this.runtimeManifestPayload(deploymentId, dep.terminalInstanceId);
+    }
+    if (ACTIVATION_GATED_COMMANDS.has(input.type)) {
       await this.assertActivationReadiness(deploymentId, dep.terminalInstanceId);
     }
 
@@ -360,13 +493,13 @@ export class DeploymentsService {
         if (existing.deploymentId !== deploymentId) {
           throw new ConflictException('Idempotency key reused for a different deployment');
         }
-        return existing;
+        return clientCommand(existing);
       }
     }
 
     const rawKey = idempotencyKey ?? `${input.type.toLowerCase()}-${deploymentId}-${Date.now()}`;
 
-    const [command] = await this.prisma.$transaction(async (tx) => {
+    const [command, outbox] = await this.prisma.$transaction(async (tx) => {
       const currentDep = await tx.deployment.findUnique({
         where: { id: deploymentId },
         select: { controlPlaneEpoch: true, safetyEpoch: true, version: true },
@@ -413,18 +546,14 @@ export class DeploymentsService {
         },
       });
 
-      return [c];
+      const outbox = await tx.outboxMessage.create({
+        data: commandOutboxData(c.id, deploymentId, input.type, ADMITTED_COMMAND_JOB_OPTIONS),
+      });
+
+      return [c, outbox] as const;
     });
 
-    await this.controlQueue.add(
-      input.type.toLowerCase(),
-      { commandId: command.id, deploymentId, commandType: input.type },
-      {
-        jobId: rawKey,
-        removeOnComplete: true,
-        removeOnFail: false,
-      },
-    );
+    await this.publishOutbox(outbox);
 
     await this.auditSink.append({
       action: `DEPLOYMENT_COMMAND_${input.type}`,
@@ -441,16 +570,17 @@ export class DeploymentsService {
       },
     });
 
-    return command;
+    return clientCommand(command);
   }
 
   public async getCommands(userId: string, deploymentId: string) {
     await this.findById(userId, deploymentId);
-    return this.prisma.deploymentCommand.findMany({
+    const commands = await this.prisma.deploymentCommand.findMany({
       where: { deploymentId },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+    return commands.map(clientCommand);
   }
 
   public async getCommand(userId: string, deploymentId: string, commandId: string) {
@@ -461,7 +591,7 @@ export class DeploymentsService {
     if (!cmd || cmd.deploymentId !== deploymentId) {
       throw new NotFoundException('Command not found');
     }
-    return cmd;
+    return clientCommand(cmd);
   }
 
   public async getEvents(userId: string, deploymentId: string) {
@@ -473,78 +603,31 @@ export class DeploymentsService {
     });
   }
 
-  public async start(userId: string, deploymentId: string) {
-    const deployment = await this.findById(userId, deploymentId);
-    if (deployment.status !== 'STOPPED') {
-      throw new ConflictException('EA can start only after demo verification and installation');
-    }
-    const payload = await this.runtimeManifestPayload(deploymentId, deployment.terminalInstanceId);
-    await this.assertActivationReadiness(deploymentId, deployment.terminalInstanceId);
-    await this.enqueueCommand(deploymentId, 'START_EA', payload);
-    return this.findById(userId, deploymentId);
+  public async start(userId: string, deploymentId: string, idempotencyKey?: string) {
+    return this.admitSimpleCommand(userId, deploymentId, 'START_EA', idempotencyKey);
   }
 
-  public async stop(userId: string, deploymentId: string) {
-    const deployment = await this.findById(userId, deploymentId);
-    if (deployment.status !== 'RUNNING' && deployment.status !== 'QUARANTINED') {
-      throw new ConflictException('EA is not running');
-    }
-    await this.enqueueCommand(deploymentId, 'STOP_EA', {});
-    return this.findById(userId, deploymentId);
+  public async stop(userId: string, deploymentId: string, idempotencyKey?: string) {
+    return this.admitSimpleCommand(userId, deploymentId, 'STOP_EA', idempotencyKey);
   }
 
-  public async terminate(userId: string, deploymentId: string) {
-    const deployment = await this.findById(userId, deploymentId);
-    if (deployment.status === 'TERMINATED') {
-      return deployment;
-    }
-    await this.enqueueCommand(deploymentId, 'TERMINATE_DEPLOYMENT', {});
-    return this.findById(userId, deploymentId);
+  public async terminate(userId: string, deploymentId: string, idempotencyKey?: string) {
+    return this.admitSimpleCommand(userId, deploymentId, 'TERMINATE_DEPLOYMENT', idempotencyKey);
   }
 
-  private async enqueueCommand(
+  // Commands whose parameters are service-owned or empty. START_EA gets its
+  // runtime-manifest binding from admitCommand, not from the client.
+  private admitSimpleCommand(
+    userId: string,
     deploymentId: string,
-    commandType: string,
-    payload: Record<string, unknown>,
+    commandType: AdmitCommandInput['type'],
+    idempotencyKey?: string,
   ) {
-    const deployment = await this.prisma.deployment.findUnique({
-      where: { id: deploymentId },
-      select: {
-        terminalInstanceId: true,
-        controlPlaneEpoch: true,
-        safetyEpoch: true,
-      },
-    });
-    if (!deployment) {
-      throw new NotFoundException('Deployment not found');
-    }
-    const rawKey = `${commandType.toLowerCase()}-${deploymentId}-${Date.now()}`;
-    const command = await this.prisma.deploymentCommand.create({
-      data: {
-        deploymentId,
-        terminalInstanceId: deployment.terminalInstanceId,
-        commandType,
-        status: 'CREATED' as CommandStatus,
-        payload: payload as Prisma.InputJsonValue,
-        controlPlaneEpoch: deployment.controlPlaneEpoch,
-        safetyEpoch: deployment.safetyEpoch,
-        issuedAt: new Date(),
-        expiresAt: new Date(Date.now() + 3600000),
-        idempotencyScope: `${commandType}:${deploymentId}`,
-        idempotencyKeyHash: rawKey,
-      },
-    });
-
-    await this.controlQueue.add(
-      commandType.toLowerCase(),
-      { commandId: command.id, deploymentId, commandType },
-      {
-        jobId: rawKey,
-        attempts: 20,
-        backoff: { type: 'exponential', delay: 1000 },
-        removeOnComplete: true,
-        removeOnFail: false,
-      },
+    return this.admitCommand(
+      userId,
+      deploymentId,
+      { type: commandType, parameters: {} },
+      idempotencyKey,
     );
   }
 
@@ -1109,24 +1192,37 @@ export class DeploymentsService {
     };
   }
 
-  public async restartTerminal(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'restarting' };
+  public async restartTerminal(userId: string, deploymentId: string, idempotencyKey?: string) {
+    return this.admitSimpleCommand(userId, deploymentId, 'RESTART_TERMINAL', idempotencyKey);
   }
 
-  public async disableAutomatedTrading(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'disabled' };
+  public async disableAutomatedTrading(
+    userId: string,
+    deploymentId: string,
+    idempotencyKey?: string,
+  ) {
+    return this.admitSimpleCommand(
+      userId,
+      deploymentId,
+      'DISABLE_AUTOMATED_TRADING',
+      idempotencyKey,
+    );
   }
 
-  public async closePosition(userId: string, deploymentId: string, positionId: string) {
-    await this.findById(userId, deploymentId);
+  public async closePosition(
+    userId: string,
+    deploymentId: string,
+    positionId: string,
+    idempotencyKey?: string,
+  ) {
+    // Activation-gated, so the position is never reached today. The stable
+    // identifier this command must carry gets built to the CLOSE_POSITION
+    // parameter contract when that gate opens; it is not echoed from the path.
     void positionId;
-    return { status: 'closed' };
+    return this.admitSimpleCommand(userId, deploymentId, 'CLOSE_POSITION', idempotencyKey);
   }
 
-  public async closeAllPositions(userId: string, deploymentId: string) {
-    await this.findById(userId, deploymentId);
-    return { status: 'closed' };
+  public async closeAllPositions(userId: string, deploymentId: string, idempotencyKey?: string) {
+    return this.admitSimpleCommand(userId, deploymentId, 'CLOSE_ALL', idempotencyKey);
   }
 }

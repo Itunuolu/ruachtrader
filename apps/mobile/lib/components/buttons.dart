@@ -44,7 +44,19 @@ class RuachPrimaryButton extends StatelessWidget {
                       icon!,
                       const SizedBox(width: RuachSpacing.sm),
                     ],
-                    Text(label),
+                    // `MainAxisSize.min` sizes the Row to its children, so an
+                    // unflexed label made the button demand more width than the
+                    // screen had: 'Disable Automated Trading' overflowed by 12px
+                    // at the default font and 255px at double. Flexible caps the
+                    // label at the space actually available.
+                    Flexible(
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
         ),
@@ -90,7 +102,16 @@ class RuachSecondaryButton extends StatelessWidget {
                     icon!,
                     const SizedBox(width: RuachSpacing.sm),
                   ],
-                  Text(label),
+                  // See RuachPrimaryButton: an unflexed label under
+                  // MainAxisSize.min overflows rather than wrapping.
+                  Flexible(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
       ),

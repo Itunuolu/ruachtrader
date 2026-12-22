@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '../../helpers/fixtures';
 
 // ─── Auth Edge Cases ───────────────────────────────────────────────
@@ -33,8 +34,7 @@ test.describe('Edge Cases: Auth', () => {
     const email2 = `cross-b-${Date.now()}@test.io`;
     const password = 'ValidP@ssw0rd123!';
 
-    await api.register(email1, password, 'Trader A');
-    await api.login(email1, password);
+    await api.signup(email1, password, 'Trader A');
 
     // Trader A creates an artifact
     const initRes = await api.post('/v1/artifacts/uploads', {
@@ -47,8 +47,7 @@ test.describe('Edge Cases: Auth', () => {
     const artifact = (await initRes.json()) as Record<string, unknown>;
 
     // Trader B tries to access Trader A's artifact
-    await api.register(email2, password, 'Trader B');
-    await api.login(email2, password);
+    await api.signup(email2, password, 'Trader B');
     const crossRes = await api.get(`/v1/artifacts/${artifact['id']}`);
     expect(crossRes.status()).toBe(404);
   });
@@ -62,8 +61,7 @@ test.describe('Edge Cases: Artifact', () => {
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const initRes = await api.post('/v1/artifacts/uploads', {
       displayName: 'Hash Mismatch Test',
@@ -87,8 +85,7 @@ test.describe('Edge Cases: Artifact', () => {
   });
 
   test('rejects non-ex5 file upload', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.post('/v1/artifacts/uploads', {
       displayName: 'Invalid File',
@@ -100,8 +97,7 @@ test.describe('Edge Cases: Artifact', () => {
   });
 
   test('exceeds maximum file size', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.post('/v1/artifacts/uploads', {
       displayName: 'Too Large',
@@ -113,8 +109,7 @@ test.describe('Edge Cases: Artifact', () => {
   });
 
   test('rejects without declaration acceptance', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.post('/v1/artifacts/uploads', {
       displayName: 'No Declaration',
@@ -130,8 +125,7 @@ test.describe('Edge Cases: Artifact', () => {
 
 test.describe('Edge Cases: Device', () => {
   test('revoked device cannot access account', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     await api.post('/v1/devices', { platform: 'android', deviceLabel: 'Revocable' });
 
@@ -151,14 +145,16 @@ test.describe('Edge Cases: Device', () => {
 
 // ─── Edge Cases: Broker & Account ──────────────────────────────────
 
+// Every server in the MVP is a demo server and a live one cannot be created
+// (the broker service's own tests cover that), so what is left to check here
+// is that the API takes only a real MT5 login as an account number.
 test.describe('Edge Cases: Broker', () => {
-  test('live account rejected on demo-only server', async ({
+  test('refuses an account number that is not an MT5 login', async ({
     api,
     traderEmail,
     traderPassword,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const brokersRes = await api.get('/v1/brokers');
     const brokers = (await brokersRes.json()) as Array<Record<string, unknown>>;
@@ -167,37 +163,32 @@ test.describe('Edge Cases: Broker', () => {
     const servers = (await serversRes.json()) as Array<Record<string, unknown>>;
     test.skip(servers.length === 0, 'No servers');
 
-    // The MVP only supports demo servers; this test verifies the enforcement
     const res = await api.post('/v1/trading-accounts', {
       brokerServerId: servers[0]!['id'],
       accountNumber: `live-${Date.now()}`,
       accountLabel: 'Live Account',
       password: 'AccountP@ss123!',
     });
-    // If the server is marked isDemo=true, this should work (all servers in MVP are demo)
-    // If we try to bypass the demo check, it should fail
-    expect(res.status()).toBe(201);
+    expect(res.status()).toBe(400);
   });
 });
 
-// ─── Edge Cases: Rate Limiting ─────────────────────────────────────
-
+// The limit that is implemented for a signed-in trader is 30 commands a
+// minute, counted per trader before the deployment is even looked up. The
+// public identity routes keep a limit of 300 requests per 15 minutes per
+// address, more than a suite sharing one stack can afford to spend.
 test.describe('Edge Cases: Rate Limiting', () => {
-  test('rate limiter blocks excessive requests', async ({ api }) => {
+  test('a trader can admit 30 commands a minute', async ({ api, traderEmail, traderPassword }) => {
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
+
+    const route = `/v1/deployments/${randomUUID()}/commands`;
     const statuses: number[] = [];
-    for (let i = 0; i < 40; i++) {
-      statuses.push(
-        await api
-          .post('/v1/auth/login', {
-            email: `ratelimit-${i}@test.io`,
-            password: 'TestingP@ss123!',
-          })
-          .then((r) => r.status()),
-      );
+    for (let i = 0; i < 31; i++) {
+      statuses.push((await api.post(route, { type: 'COLLECT_SNAPSHOT' })).status());
     }
-    const rateLimited = statuses.filter((s) => s === 429);
-    // At least some should be rate limited
-    expect(rateLimited.length).toBeGreaterThan(0);
+
+    expect(statuses.slice(0, 30).every((status) => status === 404)).toBe(true);
+    expect(statuses[30]).toBe(429);
   });
 });
 
@@ -232,8 +223,7 @@ test.describe('Edge Cases: Validation', () => {
     apiBaseUrl,
     request,
   }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await request.post(`${apiBaseUrl}/v1/devices`, {
       headers: {
@@ -246,8 +236,7 @@ test.describe('Edge Cases: Validation', () => {
   });
 
   test('rejects missing required fields', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.post('/v1/trading-accounts', {});
     expect(res.status()).toBe(400);
@@ -258,8 +247,7 @@ test.describe('Edge Cases: Validation', () => {
 
 test.describe('Edge Cases: Not Found', () => {
   test('artifact not found returns 404', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/artifacts/00000000-0000-0000-0000-000000000000');
     expect(res.status()).toBe(404);
@@ -270,8 +258,7 @@ test.describe('Edge Cases: Not Found', () => {
 
 test.describe('Edge Cases: Notifications', () => {
   test('updates notification preferences', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.patch('/v1/notifications/preferences', {
       inAppEnabled: false,
@@ -285,8 +272,7 @@ test.describe('Edge Cases: Notifications', () => {
   });
 
   test('marks notification as read', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const listRes = await api.get('/v1/notifications');
     const listBody = (await listRes.json()) as Record<string, unknown>;

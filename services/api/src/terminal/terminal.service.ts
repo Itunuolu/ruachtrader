@@ -129,6 +129,28 @@ function serializeSignedCommand(command: SignedCommandSource, terminalInstanceId
   };
 }
 
+/**
+ * What a terminal must have observed before a safety command may count as
+ * succeeded. A success moves the command's risk actions to EXECUTED, so a
+ * bare "completed" is not enough: the result has to carry the facts that
+ * only MT5 can supply. Returns the failure reason, or null when satisfied.
+ */
+function missingSafetyEvidence(
+  commandType: string,
+  output: Record<string, unknown> | undefined,
+): string | null {
+  if (commandType === 'DISABLE_AUTOMATED_TRADING' && output?.['automatedTrading'] !== false) {
+    return 'Terminal did not confirm that automated trading is disabled';
+  }
+  if (
+    commandType === 'STOP_EA' &&
+    (output?.['automatedTrading'] !== false || output?.['orders'] !== 0)
+  ) {
+    return 'Terminal did not confirm that the EA is stopped with no pending order';
+  }
+  return null;
+}
+
 @Injectable()
 export class TerminalService {
   public constructor(
@@ -393,6 +415,12 @@ export class TerminalService {
         newStatus = 'FAILED';
         normalizedErrorMessage = 'Terminal did not provide a valid trusted runtime manifest result';
       }
+    }
+    const missingEvidence =
+      newStatus === 'SUCCEEDED' ? missingSafetyEvidence(command.commandType, input.output) : null;
+    if (missingEvidence !== null) {
+      newStatus = 'FAILED';
+      normalizedErrorMessage = missingEvidence;
     }
     const isFinal = newStatus === 'SUCCEEDED' || newStatus === 'FAILED' || newStatus === 'EXPIRED';
 
@@ -1277,6 +1305,9 @@ export class TerminalService {
             resolvedAt: receivedAt,
             resolvedBy: reconciliation.requestedBy,
             version: { increment: 1 },
+            // Releases the per-policy-and-rule key, so a later breach of the
+            // same rule opens a new incident instead of joining this one.
+            activeKey: null,
           },
         });
         const stopped = await tx.deployment.updateMany({

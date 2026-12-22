@@ -1,20 +1,30 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import '../models/dashboard_data.dart';
 import '../services/api_service.dart';
-import '../services/websocket_service.dart';
 
 class DashboardProvider extends ChangeNotifier {
   final ApiService _api;
-  final WebSocketService _ws;
   DashboardData _data;
   bool _loading = false;
   String? _error;
+  Timer? _refreshTimer;
 
-  DashboardProvider(this._api, this._ws) : _data = DashboardData.initial();
+  /// How often the dashboard is re-read from the server while it is on
+  /// screen. The API offers no push channel, so this is how the screen keeps
+  /// current.
+  final Duration refreshInterval;
+
+  DashboardProvider(
+    this._api, {
+    this.refreshInterval = const Duration(seconds: 30),
+  }) : _data = DashboardData.initial();
 
   DashboardData get data => _data;
   bool get loading => _loading;
   String? get error => _error;
+  bool get isAutoRefreshing => _refreshTimer != null;
 
   Future<void> loadDashboard() async {
     _loading = true;
@@ -29,11 +39,20 @@ class DashboardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void subscribeToUpdates() {
-    _ws.events.listen((event) {
-      if (event.type == 'account_snapshot' || event.type == 'heartbeat') {
-        loadDashboard();
-      }
-    });
+  /// Re-reads the dashboard periodically until [stopAutoRefresh].
+  void startAutoRefresh() {
+    if (_refreshTimer != null) return;
+    _refreshTimer = Timer.periodic(refreshInterval, (_) => loadDashboard());
+  }
+
+  void stopAutoRefresh() {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
+  }
+
+  @override
+  void dispose() {
+    stopAutoRefresh();
+    super.dispose();
   }
 }

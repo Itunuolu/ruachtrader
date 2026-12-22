@@ -8,6 +8,11 @@ import { processArtifactScan } from './artifact-scan.processor.js';
 import { processRiskEvaluation, type RiskEvaluationJobData } from './risk-evaluation.processor.js';
 import { processControlJob, type ControlJobData } from './control.processor.js';
 import { processLeaseRecovery } from './lease-recovery.processor.js';
+import { OUTBOX_RELAY_INTERVAL_MS, processOutbox } from './outbox-relay.processor.js';
+import {
+  AUDIT_VERIFY_INTERVAL_MS,
+  processAuditVerification,
+} from './audit-verification.processor.js';
 import { getPrismaClient } from '@ruach/database';
 import { PrismaAuditSink } from '@ruach/audit';
 
@@ -43,16 +48,16 @@ async function bootstrap(): Promise<void> {
     EA_SCAN_QUEUE,
     async (job) => {
       logger.info('scan_job_received', { jobId: job.id, eaVersionId: job.data.eaVersionId });
-      const scanArgs: {
-        data: { eaVersionId: string; storageKey: string; sha256: string };
-        id?: string;
-      } = {
+      const scanArgs: Parameters<typeof processArtifactScan>[0] = {
         data: {
           eaVersionId: job.data.eaVersionId,
           storageKey: job.data.storageKey,
           sha256: job.data.sha256,
         },
         ...(job.id !== undefined ? { id: job.id } : {}),
+        attemptsMade: job.attemptsMade,
+        // The scan fails closed on its last attempt instead of being retried for good.
+        ...(job.opts.attempts !== undefined ? { attempts: job.opts.attempts } : {}),
       };
       await processArtifactScan(scanArgs);
     },
@@ -62,6 +67,11 @@ async function bootstrap(): Promise<void> {
   const riskQueue = new Queue(RISK_EVALUATION_QUEUE, { connection });
   const controlQueue = new Queue(CONTROL_WORKER_QUEUE, { connection });
   const notificationQueue = new Queue(NOTIFICATION_QUEUE, { connection });
+  const scanQueue = new Queue(EA_SCAN_QUEUE, { connection });
+  const outboxQueues = {
+    [CONTROL_WORKER_QUEUE]: controlQueue,
+    [EA_SCAN_QUEUE]: scanQueue,
+  };
 
   const riskWorker = new Worker(
     RISK_EVALUATION_QUEUE,
@@ -119,6 +129,40 @@ async function bootstrap(): Promise<void> {
 
   const leaseRecoveryInterval = setInterval(scheduleLeaseRecovery, 15_000);
 
+  // Committed actions whose immediate publish failed, or whose publisher died
+  // mid-publish, are republished from their outbox records.
+  const scheduleOutboxRelay = async (): Promise<void> => {
+    try {
+      await processOutbox(prisma, outboxQueues, logger);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      logger.error('outbox_relay_failed', { error: msg });
+    }
+  };
+
+  const outboxRelayInterval = setInterval(scheduleOutboxRelay, OUTBOX_RELAY_INTERVAL_MS);
+
+  // The database refuses changes to audit events. This notices a change made
+  // around it.
+  const scheduleAuditVerification = async (): Promise<void> => {
+    try {
+      await processAuditVerification(
+        prisma,
+        auditSink,
+        logger,
+        Buffer.from(environment.AUDIT_INTEGRITY_KEY, 'utf8'),
+      );
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      logger.error('audit_verification_failed', { error: msg });
+    }
+  };
+
+  const auditVerificationInterval = setInterval(
+    scheduleAuditVerification,
+    AUDIT_VERIFY_INTERVAL_MS,
+  );
+
   const healthServer = createFoundationHealthServer({
     host: environment.HEALTH_HOST,
     port: environment.WORKER_PORT,
@@ -151,6 +195,8 @@ async function bootstrap(): Promise<void> {
   const shutdown = async (): Promise<void> => {
     clearInterval(scheduleInterval);
     clearInterval(leaseRecoveryInterval);
+    clearInterval(outboxRelayInterval);
+    clearInterval(auditVerificationInterval);
     healthServer.close();
     await controlWorker.close();
     await scanWorker.close();
@@ -158,6 +204,7 @@ async function bootstrap(): Promise<void> {
     await riskQueue.close();
     await controlQueue.close();
     await notificationQueue.close();
+    await scanQueue.close();
     await connection.quit();
     await prisma.$disconnect();
   };

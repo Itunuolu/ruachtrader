@@ -22,8 +22,8 @@ resource "aws_ecs_task_definition" "api" {
 
   container_definitions = jsonencode([
     {
-      name  = "api"
-      image = "${var.ecr_repository_api}:${var.image_tag}"
+      name      = "api"
+      image     = "${var.ecr_repository_api}:${var.image_tag}"
       essential = true
 
       portMappings = [
@@ -99,8 +99,8 @@ resource "aws_ecs_task_definition" "worker" {
 
   container_definitions = jsonencode([
     {
-      name  = "worker"
-      image = "${var.ecr_repository_worker}:${var.image_tag}"
+      name      = "worker"
+      image     = "${var.ecr_repository_worker}:${var.image_tag}"
       essential = true
 
       environment = [

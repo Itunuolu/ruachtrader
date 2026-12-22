@@ -46,6 +46,15 @@ Thumbs.db
 # Local service data
 .local/
 
+# Local-only material at the repository root. None of it is platform source:
+# the ad composition and its brief are marketing work, and the QA screenshots
+# and local testing notes are working material.
+/artifacts/
+/ugc-ad/
+/BRIEF.md
+/LOCAL-TESTING-AND-GAPS.md
+.claude/settings.local.json
+
 # Local runtime/debug artifacts (never publish request bodies, credentials, or uploads)
 /*.log
 /*.bin

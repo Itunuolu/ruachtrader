@@ -1,9 +1,8 @@
-import { test, expect } from '../../helpers/fixtures';
+import { describeIf, expect, staffConfigured, test } from '../../helpers/fixtures';
 
 test.describe('Notifications', () => {
   test('gets notification preferences', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/notifications/preferences');
     expect(res.status()).toBe(200);
@@ -12,8 +11,7 @@ test.describe('Notifications', () => {
   });
 
   test('lists notifications', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/notifications');
     expect(res.status()).toBe(200);
@@ -22,8 +20,7 @@ test.describe('Notifications', () => {
   });
 
   test('gets unread notification count', async ({ api, traderEmail, traderPassword }) => {
-    await api.register(traderEmail, traderPassword, 'Test Trader');
-    await api.login(traderEmail, traderPassword);
+    await api.signup(traderEmail, traderPassword, 'Test Trader');
 
     const res = await api.get('/v1/notifications/unread-count');
     expect(res.status()).toBe(200);
@@ -48,14 +45,15 @@ test.describe('Health Endpoints', () => {
   });
 });
 
-test.describe('Admin Dashboard', () => {
+// Skipped as a group, so no browser is even launched: nothing in the
+// repository creates the staff accounts these sign in with.
+describeIf(staffConfigured, 'Admin Dashboard', () => {
   test('admin can log into dashboard', async ({
     page,
     adminBaseUrl,
     adminEmail,
     adminPassword,
   }) => {
-    test.skip(!adminEmail || !adminPassword, 'E2E staff credentials are not configured');
     await page.goto(`${adminBaseUrl}/login`);
     await page.fill('input[type="email"]', adminEmail);
     await page.fill('input[type="password"]', adminPassword);
@@ -70,7 +68,6 @@ test.describe('Admin Dashboard', () => {
     adminEmail,
     adminPassword,
   }) => {
-    test.skip(!adminEmail || !adminPassword, 'E2E staff credentials are not configured');
     await page.goto(`${adminBaseUrl}/login`);
     await page.fill('input[type="email"]', adminEmail);
     await page.fill('input[type="password"]', adminPassword);

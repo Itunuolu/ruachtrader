@@ -5,8 +5,6 @@ import 'services/api_service.dart';
 import 'services/api_client.dart';
 import 'services/real_api_service.dart';
 import 'services/secure_storage_service.dart';
-import 'services/websocket_service.dart';
-import 'services/notification_service.dart';
 import 'providers/auth_provider.dart';
 import 'providers/accounts_provider.dart';
 import 'providers/artifacts_provider.dart';
@@ -35,20 +33,16 @@ void main() async {
     storage: storage,
   );
   await api.restoreTokens();
-  final ws = WebSocketService();
-  final notificationService = NotificationService();
 
   runApp(
     MultiProvider(
       providers: [
         Provider<ApiService>.value(value: api),
-        Provider<WebSocketService>.value(value: ws),
-        Provider<NotificationService>.value(value: notificationService),
         ChangeNotifierProvider(create: (_) => AuthProvider(api)),
         ChangeNotifierProvider(create: (_) => AccountsProvider(api)),
         ChangeNotifierProvider(create: (_) => ArtifactsProvider(api)),
         ChangeNotifierProvider(create: (_) => DeploymentsProvider(api)),
-        ChangeNotifierProvider(create: (_) => DashboardProvider(api, ws)),
+        ChangeNotifierProvider(create: (_) => DashboardProvider(api)),
         ChangeNotifierProvider(create: (_) => NotificationsProvider(api)),
         ChangeNotifierProvider(create: (_) => DevicesProvider(api)),
         ChangeNotifierProvider(create: (_) => ChartAnalysisProvider(api)),
@@ -57,9 +51,6 @@ void main() async {
       child: const RuachTraderApp(),
     ),
   );
-
-  ws.connect();
-  notificationService.init();
 }
 
 class RuachTraderApp extends StatelessWidget {

@@ -2,6 +2,7 @@ import { TerminalService } from '../src/terminal/terminal.service';
 import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'import' };
 import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import' };
 import type { CredentialAccessService } from '../src/trading-accounts/credential-access.service';
+import { commandResultSchema } from '../src/terminal/dto/terminal.dto';
 
 function createMockPrisma(): PrismaClient {
   return {
@@ -360,7 +361,7 @@ describe('TerminalService demo boundaries', () => {
 
     await service.reportResult('11111111-1111-4111-8111-111111111111', {
       status: 'completed',
-      output: { automatedTrading: false },
+      output: { automatedTrading: false, orders: 0 },
     });
 
     expect(prisma.riskAction.updateMany).toHaveBeenCalledWith({
@@ -371,7 +372,7 @@ describe('TerminalService demo boundaries', () => {
       data: {
         status: 'EXECUTED',
         executedAt: expect.any(Date),
-        result: { automatedTrading: false },
+        result: { automatedTrading: false, orders: 0 },
         errorMessage: null,
       },
     });
@@ -382,5 +383,90 @@ describe('TerminalService demo boundaries', () => {
       },
       data: { status: 'STOPPED', lastError: null },
     });
+  });
+
+  function reportSafetyResult(commandType: string, output?: Record<string, unknown>) {
+    (prisma.deploymentCommand.findUnique as jest.Mock).mockResolvedValue({
+      id: '11111111-1111-4111-8111-111111111111',
+      commandType,
+      deploymentId: '22222222-2222-4222-8222-222222222222',
+      terminalInstanceId: '33333333-3333-4333-8333-333333333333',
+    });
+    (prisma.deploymentCommand.update as jest.Mock).mockResolvedValue({});
+    (prisma.riskAction.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.deployment.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+    const input =
+      output === undefined
+        ? { status: 'completed' as const }
+        : { status: 'completed' as const, output };
+    return service.reportResult('11111111-1111-4111-8111-111111111111', input);
+  }
+
+  it.each<[string, Record<string, unknown> | undefined, string]>([
+    ['STOP_EA', undefined, 'Terminal did not confirm that the EA is stopped with no pending order'],
+    [
+      'STOP_EA',
+      { operationStatus: 'stopped' },
+      'Terminal did not confirm that the EA is stopped with no pending order',
+    ],
+    [
+      'STOP_EA',
+      { automatedTrading: false, orders: 2 },
+      'Terminal did not confirm that the EA is stopped with no pending order',
+    ],
+    [
+      'STOP_EA',
+      { orders: 0 },
+      'Terminal did not confirm that the EA is stopped with no pending order',
+    ],
+    [
+      'DISABLE_AUTOMATED_TRADING',
+      undefined,
+      'Terminal did not confirm that automated trading is disabled',
+    ],
+    [
+      'DISABLE_AUTOMATED_TRADING',
+      { automatedTrading: true },
+      'Terminal did not confirm that automated trading is disabled',
+    ],
+  ])(
+    'records %s as failed when the terminal did not report what MT5 observed',
+    async (commandType, output, reason) => {
+      await reportSafetyResult(commandType, output);
+
+      expect(prisma.deploymentCommand.update).toHaveBeenCalledWith({
+        where: { id: '11111111-1111-4111-8111-111111111111' },
+        data: expect.objectContaining({ status: 'FAILED', errorMessage: reason }),
+      });
+      // An unconfirmed safety command must not count as an executed risk action.
+      expect(prisma.riskAction.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'FAILED', errorMessage: reason }),
+        }),
+      );
+      expect(prisma.deployment.updateMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it('records a disable as executed only on the state MT5 reported', async () => {
+    await reportSafetyResult('DISABLE_AUTOMATED_TRADING', { automatedTrading: false });
+
+    expect(prisma.riskAction.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'EXECUTED', result: { automatedTrading: false } }),
+      }),
+    );
+  });
+});
+
+describe('Agent command result input', () => {
+  it('bounds the failure explanation that is shown to the trader', () => {
+    const explanation = (length: number) => ({
+      status: 'failed',
+      errorMessage: 'x'.repeat(length),
+    });
+
+    expect(commandResultSchema.safeParse(explanation(500)).success).toBe(true);
+    expect(commandResultSchema.safeParse(explanation(501)).success).toBe(false);
   });
 });

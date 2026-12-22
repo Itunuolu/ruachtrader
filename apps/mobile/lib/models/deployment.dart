@@ -1,3 +1,5 @@
+import 'server_enums.dart';
+
 class Deployment {
   final String id;
   final String status;
@@ -54,8 +56,8 @@ class Deployment {
     riskPolicyId: json['riskPolicyId'] as String?,
     riskPolicyName: json['riskPolicyName'] as String?,
     lastError: json['lastError'] as String?,
-    terminalStatus: json['terminalStatus'] as String?,
-    eaStatus: json['eaStatus'] as String?,
+    terminalStatus: serverEnum(json['terminalStatus']),
+    eaStatus: serverEnum(json['eaStatus']),
     createdAt: DateTime.parse(json['createdAt'] as String),
     updatedAt: DateTime.parse(json['updatedAt'] as String),
   );
@@ -100,8 +102,32 @@ class Deployment {
 
   bool get isActive => status == 'running';
   bool get isStopped => status == 'stopped' || status == 'terminated';
+  bool get isTerminated => status == 'terminated';
   bool get isFailed => status == 'failed';
   bool get isPending => status == 'pending' || status == 'provisioning';
+
+  // Which controls to offer follows the server's own command rules (the
+  // API's `COMMAND_STATE_PRECONDITIONS`): an action offered in a state the
+  // server refuses can only ever be refused.
+
+  /// `STOP_EA`, `DISABLE_AUTOMATED_TRADING` and `CLOSE_ALL` are admitted while
+  /// the deployment is running or quarantined.
+  bool get isLive => status == 'running' || status == 'quarantined';
+
+  /// `START_EA` is admitted only for a stopped deployment.
+  bool get canStartEa => status == 'stopped';
+
+  /// `RESTART_TERMINAL` is admitted for a running or stopped deployment.
+  bool get canRestartTerminal => status == 'running' || status == 'stopped';
+
+  /// A deployment is ended from every state except running (stop it first)
+  /// and terminated.
+  bool get canTerminate =>
+      status == 'pending' ||
+      status == 'provisioning' ||
+      status == 'stopped' ||
+      status == 'quarantined' ||
+      status == 'failed';
 }
 
 class Position {

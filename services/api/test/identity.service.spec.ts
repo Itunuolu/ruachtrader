@@ -30,6 +30,7 @@ function createMockPrisma(): PrismaClient {
     },
     device: {
       upsert: jest.fn(),
+      findFirst: jest.fn(),
     },
     userSession: {
       create: jest.fn(),
@@ -262,6 +263,94 @@ describe('IdentityService', () => {
       await expect(service.login({ email: 'test@example.com', password: 'pass' })).rejects.toThrow(
         'Invalid credentials',
       );
+    });
+
+    // A session is bound to a device only when the login names an active
+    // device of the signed-in account. The device is what revoking that
+    // device ends the session by, so a name that is not this account's
+    // active device is refused rather than written to the session.
+    describe('the device a session is bound to', () => {
+      const activeUser = {
+        id: 'user-1',
+        emailNormalized: 'test@example.com',
+        passwordHash: 'hash',
+        status: 'ACTIVE',
+        failedLoginCount: 0,
+        lockedUntil: null,
+        role: 'TRADER',
+      };
+
+      beforeEach(() => {
+        (auth.verifyPassword as jest.Mock).mockResolvedValue(true);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(activeUser);
+        (prisma.user.update as jest.Mock).mockResolvedValue(activeUser);
+        (prisma.userSession.create as jest.Mock).mockResolvedValue({ id: 'session-1' });
+        (prisma.refreshToken.create as jest.Mock).mockResolvedValue({});
+      });
+
+      it('binds the session to the account device the login names', async () => {
+        (prisma.device.findFirst as jest.Mock).mockResolvedValue({ id: 'device-1' });
+
+        await service.login({
+          email: 'test@example.com',
+          password: 'correct',
+          deviceId: 'device-1',
+        });
+
+        expect(prisma.device.findFirst).toHaveBeenCalledWith({
+          where: { id: 'device-1', userId: 'user-1', status: 'ACTIVE' },
+          select: { id: true },
+        });
+        expect(prisma.userSession.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ userId: 'user-1', deviceId: 'device-1' }),
+        });
+        expect(audit.append).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'LOGIN_SUCCEEDED', deviceId: 'device-1' }),
+        );
+      });
+
+      it('refuses a device that is not an active device of the account', async () => {
+        (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
+
+        await expect(
+          service.login({ email: 'test@example.com', password: 'correct', deviceId: 'device-1' }),
+        ).rejects.toThrow('Device is not active for this account');
+
+        expect(prisma.userSession.create).not.toHaveBeenCalled();
+        expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+        expect(jwt.sign).not.toHaveBeenCalled();
+      });
+
+      it('records the refusal without counting a wrong password', async () => {
+        (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
+
+        await expect(
+          service.login({ email: 'test@example.com', password: 'correct', deviceId: 'device-1' }),
+        ).rejects.toThrow();
+
+        expect(audit.append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'LOGIN_FAILED',
+            outcome: 'FAILED',
+            reasonCode: 'DEVICE_NOT_ACTIVE',
+          }),
+        );
+        const counts = (prisma.user.update as jest.Mock).mock.calls.map(
+          (call: [{ data: { failedLoginCount: number } }]) => call[0]?.data.failedLoginCount,
+        );
+        expect(counts).toEqual([0]);
+      });
+
+      it('opens a session with no device when the login names none', async () => {
+        await service.login({ email: 'test@example.com', password: 'correct' });
+
+        expect(prisma.device.findFirst).not.toHaveBeenCalled();
+        const data = (prisma.userSession.create as jest.Mock).mock.calls[0]?.[0]?.data as Record<
+          string,
+          unknown
+        >;
+        expect(data).not.toHaveProperty('deviceId');
+      });
     });
   });
 

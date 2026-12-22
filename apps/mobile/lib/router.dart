@@ -54,6 +54,11 @@ Route<dynamic>? generateRoute(RouteSettings settings) {
       return MaterialPageRoute(builder: (_) => const DeviceManagementScreen());
     case 1 when path[0] == 'chart-scanner':
       return MaterialPageRoute(builder: (_) => const ChartScannerScreen());
+    case 1 when path[0] == 'deployment-wizard':
+      final artifactId = (args is Map) ? args['artifactId'] as String? : null;
+      return MaterialPageRoute(
+        builder: (_) => DeploymentWizardScreen(artifactId: artifactId),
+      );
     case 2 when path[0] == 'account':
       return MaterialPageRoute(
         builder: (_) => AccountDetailsScreen(accountId: path[1]),
@@ -109,11 +114,6 @@ Route<dynamic>? generateRoute(RouteSettings settings) {
     case 2 when path[0] == 'risk-incidents':
       return MaterialPageRoute(
         builder: (_) => RiskIncidentsScreen(deploymentId: path[1]),
-      );
-    case 2 when path[0] == 'deployment-wizard':
-      final artifactId = (args is Map) ? args['artifactId'] as String? : null;
-      return MaterialPageRoute(
-        builder: (_) => DeploymentWizardScreen(artifactId: artifactId),
       );
     default:
       return MaterialPageRoute(builder: (_) => const SplashScreen());

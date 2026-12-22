@@ -135,6 +135,8 @@ Only this table is public. Health responses contain no dependency, version, host
 | `POST /v1/devices/replace` | `TRADER` + recent auth/proof | Revoke old device/sessions, activate new device |
 | `DELETE /v1/devices/current` | `TRADER` + recent auth | Revoke device and its sessions; audit/notify |
 
+As implemented, a session is bound to a device in two ways: when a login names an active device of the same account (any other device is refused with `400`), or when the session registers the device, which is how a first sign-in is covered. Revoking a device ends the sessions bound to it and the session that asked, together with their refresh tokens. Binding and replacement challenges and the recent-auth requirement on these routes are not implemented yet.
+
 Access tokens are short-lived. Refresh tokens rotate on every use and are stored only in Android secure storage or approved secure staff-session storage. Device private keys never leave the device.
 
 The Android client uses device-workspace bootstrap and exposes no login, signup, password, or email-verification page. Legacy human-authentication endpoints remain available for backward compatibility and administrative recovery, but are not part of the mobile navigation.
@@ -212,9 +214,13 @@ The upload/download lease record is identity, target, and purpose-bound, but a c
 
 Finalization supplies upload IDs and storage-issued checksum/version evidence, not arbitrary object keys. The API reconciles with storage using its own identity, then queues three independent outcomes: observable artifact-policy facts, malware scanning, and an isolated approved-build compatibility run. Optional `.set` content is accepted only as bounded UTF-8 or UTF-16LE `key=value` data; malformed entries, binary/archive content, traversal paths, absolute paths, and URLs are rejected, and the server-computed SHA-256 must be stored before deployment. `READY` requires the exact immutable hash to be `OBSERVED_CONFORMING`, malware `CLEAN`, compatibility `COMPATIBLE`, and self-contained MVP eligibility `ELIGIBLE`. None of those results claims to prove future EA behavior, DLL/WebRequest absence, symbol confinement, or risk safety; uncertainty is `INCOMPATIBLE`/`ERROR`, never clean.
 
+Until the deployment-scoped flow above exists, the API serves the same steps under `/v1/artifacts`: `POST /uploads`, `POST /{id}/settings`, `POST /{id}/verify`, `POST /{id}/settings/verify`, `GET`, `GET /{id}`, and `DELETE /{id}`, all owner-only. The two upload-intent responses carry only the id, the single upload URL, and its expiry; the object key is never returned, and no verification request accepts one from the client. A scan fails closed: on its last attempt an artifact that could not be read or scanned is moved to `REJECTED`, and it never stays in `SCANNING` because a worker, bucket, or scanner was unavailable. `DELETE /{id}` is a removal from use, not a physical deletion: it is refused with `409` while a deployment that is not `TERMINATED` uses the artifact, every refusal is audited as `EA_ARTIFACT_DELETED` with outcome `REJECTED`, and the stored objects are kept until a retention policy is approved. `GET /{id}` reports the EA's settings file only by its state: `settings` is `null`, or an object with `id`, `fileSizeBytes`, `createdAt`, and `verified`, which is true only once the server has hashed the uploaded file. A deployment's `setFileName` is accepted only when `verified` is true, so a client must offer the settings file only on that condition.
+
 ### 6.4 Configuration
 
 Configuration input contains owned `tradingAccountId`, owned `riskPolicyId`, exact chart `symbol`, and supported chart `timeframe`. It pins the trading account's immutable broker-server configuration. The response labels symbol/timeframe as EA attachment metadata and warns that an arbitrary EA may trade any broker-permitted symbol; monitoring and risk are account-wide. It includes masked account/broker, artifact/settings SHA-256, compatibility profile, policy/formula version, chart metadata, and deployment version. It never starts automatically.
+
+As implemented, `POST /v1/deployments` takes `accountId`, `artifactId`, optional `versionId` and `setFileName`, `symbol` and `timeframe`, and nothing else: the input is strict. A deployment's risk policy cannot be referenced at creation because it does not exist yet; it is created for the deployment afterwards, by `POST /v1/deployments/{id}/risk-policy` or `POST /v1/risk/policies`, and until it exists nothing monitors the deployment. Creation queues `PROVISION` and `INSTALL_EA`; the deployment then rests in safe `STOPPED` and starts only on an explicit `START_EA`.
 
 ## 7. Risk policy endpoints
 
@@ -258,13 +264,30 @@ Command request includes `type`, type-specific `parameters`, expected deployment
 
 The API does not accept arbitrary command names, local paths, shell text, MT5 scripts, URLs, credentials, DLL settings, or raw terminal configuration.
 
+Every command response — the `202` for an admitted command, its replay under the same `Idempotency-Key`, the command list, and the single-command lookup — carries only what a client needs to follow the command: `id`, `deploymentId`, `commandType`, `status`, `actorType`, the lifecycle timestamps (`issuedAt`, `notBefore`, `expiresAt`, `claimedAt`, `executingAt`, `outcomeUnknownAt`, `completedAt`, `createdAt`), `attemptCount`, `errorMessage`, and `correlationId`. The stored row also holds the agent-facing payload with its internal object keys, the signature and nonce that authenticate the command to the agent, the idempotency key, the claim lease, the epochs and fences, and the agent's raw result; none of that is returned to a client. A command's failure explanation is accepted from the agent only up to 500 characters.
+
 M7-C3 removes dual-demo attestation from the list of unimplemented activation guards.
 `START_EA` still fails closed after all available telemetry, risk, independent-safety,
 and dual-demo checks with `M7 activation gate: release evidence is not yet approved`.
 This milestone does not authorize a live account or make uploaded EA execution
 reachable.
 
+### 8.1 Per-action routes
+
+The implementation also exposes one route per trader action under
+`POST /v1/deployments/{id}`: `start`, `stop`, `terminate`, `restart-terminal`,
+`disable-automated-trading`, `positions/{positionId}/close` and
+`positions/close-all`. Each admits its command through the same path as
+`POST /v1/deployments/{id}/commands`, so the ownership, state, incident,
+safety-epoch and activation-gate rules above apply and an optional
+`Idempotency-Key` header is honoured. The answer is `202` with the admitted
+command or the refusal that stopped admission: `404` when the deployment is not
+the caller's, `409` otherwise. A refused command, on any of these routes or the
+generic one, is audited as `DEPLOYMENT_COMMAND_{TYPE}` with outcome `REJECTED`.
+
 An `INSTALL_EA` success result is accepted only when it includes a lowercase SHA-256 `runtimeManifestDigest` and positive safe-integer `runtimeManifestGeneration`. The API persists both on the command's still-assigned `TerminalInstance` in the same transaction that advances the deployment to `STOPPED`; malformed or cross-target results fail closed. All `START_EA` admission paths reject client parameters and inject this service-owned binding before RT-CMD-1 signing.
+
+A safety result is likewise accepted only with what the terminal read from MT5 after acting: a `STOP_EA` success needs `automatedTrading: false` and `orders: 0`, and a `DISABLE_AUTOMATED_TRADING` success needs `automatedTrading: false`. The terminal agent reads these from a connected terminal and reports failure when MT5 does not confirm the effect; a disconnected terminal is not a confirmation. Without them the API records the command `FAILED`, fails its pending risk actions, and leaves the deployment state unchanged. The terminal agent has no way to enable automated trading other than by attaching the EA, so it reports `ENABLE_AUTOMATED_TRADING` as failed; `START_EA` is the only route to automation. On the terminal agent `CLOSE_POSITION`, `CLOSE_ALL`, `RESTART_TERMINAL`, and `TERMINATE_DEPLOYMENT` are confirmed the same way before they are reported: the account is read again afterwards, and a remaining position or order, a lost connection, resumed automation, or a surviving deployment directory is reported as failure.
 
 M7-A introduces `POST /v1/terminal/telemetry/snapshots` for the existing machine-authenticated terminal API. The request is a strict `RT-TELEMETRY-1` envelope with a separate HMAC key, fixed key ID/algorithm, canonical payload digest, assigned terminal/deployment IDs, fresh UTC capture time, durable positive sequence, hedging/demo mode, exact Decimal(20,6)-compatible strings, stable tickets, and account-wide counts. The API verifies authenticity before assignment lookup and advances the terminal's last-valid sequence/digest/time in the same transaction as snapshot persistence. Exact duplicate delivery is idempotent; stale, changed, cross-assignment, real-account, disconnected, unsupported-mode, over-precision, or malformed input is rejected and does not refresh trusted health. The legacy `POST /v1/terminal/snapshots` response remains compatible but its unsigned data is explicitly ineligible for health, risk, or activation evidence.
 
@@ -373,6 +396,8 @@ Values are provisional and require security/load approval. Limits combine actor,
 | Emergency stop/close | Reserved bounded lane, e.g. 10 per minute | Duplicate idempotency; abuse alerts; never unauthenticated |
 | Agent heartbeat/snapshot | Cadence-specific envelope plus burst tolerance | Host certificate/assignment and sequence required |
 | Staff search/mutation | Low bounded limits plus anomaly alerts | Every privileged access audited |
+
+Implemented so far: the public identity routes keep a limit of 300 requests per 15 minutes per address. Every route that admits a command is limited per signed-in trader to 30 requests a minute, in two budgets, so that starting something can never use up the budget for stopping it; asking for an upload URL is limited to 10 an hour. A signed-in trader is counted as themselves, never as their address. The counters live in the memory of each API instance, so behind several instances the effective limit is that multiple; a store shared by the instances, and the remaining rows above, are not implemented.
 
 ## 15. Contract acceptance criteria
 

@@ -3,8 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:ruachtrader_mobile/design_system.dart';
 import 'package:ruachtrader_mobile/services/api_service.dart';
-import 'package:ruachtrader_mobile/services/websocket_service.dart';
-import 'package:ruachtrader_mobile/services/notification_service.dart';
 import 'package:ruachtrader_mobile/providers/auth_provider.dart';
 import 'package:ruachtrader_mobile/providers/accounts_provider.dart';
 import 'package:ruachtrader_mobile/providers/artifacts_provider.dart';
@@ -21,22 +19,19 @@ import 'package:ruachtrader_mobile/screens/risk_incidents/risk_incidents_screen.
 import 'package:ruachtrader_mobile/screens/notifications/notifications_screen.dart';
 import 'package:ruachtrader_mobile/screens/profile/profile_screen.dart';
 import 'package:ruachtrader_mobile/screens/device_management/device_management_screen.dart';
+import 'package:ruachtrader_mobile/screens/home_dashboard/home_dashboard_screen.dart';
 
 Widget createTestApp({Widget? child, String? initialRoute}) {
   final api = MockApiService();
-  final ws = WebSocketService();
-  final notif = NotificationService();
 
   return MultiProvider(
     providers: [
       Provider<ApiService>.value(value: api),
-      Provider<WebSocketService>.value(value: ws),
-      Provider<NotificationService>.value(value: notif),
       ChangeNotifierProvider(create: (_) => AuthProvider(api)),
       ChangeNotifierProvider(create: (_) => AccountsProvider(api)),
       ChangeNotifierProvider(create: (_) => ArtifactsProvider(api)),
       ChangeNotifierProvider(create: (_) => DeploymentsProvider(api)),
-      ChangeNotifierProvider(create: (_) => DashboardProvider(api, ws)),
+      ChangeNotifierProvider(create: (_) => DashboardProvider(api)),
       ChangeNotifierProvider(create: (_) => NotificationsProvider(api)),
       ChangeNotifierProvider(create: (_) => DevicesProvider(api)),
       ChangeNotifierProvider(create: (_) => ChartAnalysisProvider(api)),
@@ -130,6 +125,26 @@ void main() {
       );
       expect(find.text('Device Management'), findsOneWidget);
       expect(find.text('Registered Devices'), findsOneWidget);
+    });
+  });
+
+  group('Session reset', () {
+    testWidgets('settings exposes the local session reset action', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        createTestApp(child: const HomeDashboardScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reset session'), findsOneWidget);
+      expect(
+        find.text('Clear this device token and reconnect'),
+        findsOneWidget,
+      );
     });
   });
 

@@ -49,46 +49,65 @@ class _ProfileScreenState extends State<ProfileScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: RuachSpacing.xl),
-              Center(
-                child: CircleAvatar(
-                  radius: 40,
-                  backgroundColor: isDark
-                      ? RuachColors.warmGold
-                      : RuachColors.midnightBlue,
-                  child: Text(
-                    user?.displayName.isNotEmpty == true
-                        ? user!.displayName[0].toUpperCase()
-                        : 'T',
-                    style: const TextStyle(
-                      fontSize: 32,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
+              // This column had no scroll view, and it holds a text field: as
+              // soon as the keyboard opened it took roughly half the viewport
+              // and the content below had nowhere to go. Scrolling the form and
+              // pinning Save keeps the action reachable above the keyboard.
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: RuachSpacing.xl),
+                      Center(
+                        child: CircleAvatar(
+                          radius: 40,
+                          backgroundColor: isDark
+                              ? RuachColors.warmGold
+                              : RuachColors.midnightBlue,
+                          child: Text(
+                            user?.displayName.isNotEmpty == true
+                                ? user!.displayName[0].toUpperCase()
+                                : 'T',
+                            style: const TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: RuachSpacing.xxl),
+                      RuachTextField(
+                        label: 'Display Name',
+                        controller: _nameCtrl,
+                      ),
+                      const SizedBox(height: RuachSpacing.lg),
+                      RuachCard(
+                        child: Column(
+                          children: [
+                            RuachDetailRow(
+                              label: 'Email',
+                              value: user?.email ?? '',
+                            ),
+                            RuachDetailRow(
+                              label: 'Email Verified',
+                              value: user?.emailVerified == true ? 'Yes' : 'No',
+                            ),
+                            RuachDetailRow(
+                              label: 'Device Registered',
+                              value: user?.deviceRegistered == true
+                                  ? 'Yes'
+                                  : 'No',
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: RuachSpacing.xxl),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(height: RuachSpacing.xxl),
-              RuachTextField(label: 'Display Name', controller: _nameCtrl),
-              const SizedBox(height: RuachSpacing.lg),
-              RuachCard(
-                child: Column(
-                  children: [
-                    _row('Email', user?.email ?? '', isDark),
-                    _row(
-                      'Email Verified',
-                      user?.emailVerified == true ? 'Yes' : 'No',
-                      isDark,
-                    ),
-                    _row(
-                      'Device Registered',
-                      user?.deviceRegistered == true ? 'Yes' : 'No',
-                      isDark,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: RuachSpacing.xxl),
               RuachPrimaryButton(
                 label: 'Save',
                 loading: _loading,
@@ -100,15 +119,4 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
   }
-
-  Widget _row(String label, String value, bool isDark) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: RuachSpacing.xs),
-    child: Row(
-      children: [
-        Text(label, style: RuachTypography.bodySmall(isDark)),
-        const Spacer(),
-        Text(value, style: RuachTypography.bodyMedium(isDark)),
-      ],
-    ),
-  );
 }

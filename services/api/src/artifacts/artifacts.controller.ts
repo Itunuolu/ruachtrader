@@ -20,6 +20,7 @@ import {
   type CurrentUser as CurrentUserType,
 } from '../auth/current-user.decorator.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { UploadIntentRateLimit } from '../common/rate-limits.js';
 import {
   createArtifactSchema,
   createSettingsSchema,
@@ -34,6 +35,7 @@ export class ArtifactsController {
   public constructor(private readonly artifactsService: ArtifactsService) {}
 
   @Post('uploads')
+  @UploadIntentRateLimit()
   @HttpCode(HttpStatus.CREATED)
   public async createEx5Upload(
     @CurrentUser() user: CurrentUserType,
@@ -45,6 +47,7 @@ export class ArtifactsController {
   }
 
   @Post(':id/settings')
+  @UploadIntentRateLimit()
   @HttpCode(HttpStatus.CREATED)
   public async createSettingsUpload(
     @CurrentUser() user: CurrentUserType,

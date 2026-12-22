@@ -24,6 +24,10 @@
     "apps/admin",
     "tests/e2e"
   ],
+  "overrides": {
+    "effect": "3.22.6",
+    "mysql2": "3.27.0"
+  },
   "scripts": {
     "dev:admin": "node scripts/with-env.mjs npm run dev --workspace @ruach/admin",
     "dev:api": "node scripts/with-env.mjs npm run dev --workspace @ruach/api",
@@ -43,7 +47,7 @@
     "lint:python": "node scripts/run-python.mjs ruff check agents",
     "lint:mobile": "node scripts/run-in.mjs apps/mobile flutter analyze",
     "typecheck": "npm run typecheck:node && npm run typecheck:python",
-    "typecheck:node": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "typecheck:node": "npm run db:generate && npm run build:packages && npm run typecheck --workspaces --if-present",
     "typecheck:python": "node scripts/run-python.mjs mypy -p ruach_agent_common -p ruach_terminal_agent -p ruach_simulated_terminal_agent -p ruach_host_control_service",
     "build": "npm run build:node && npm run build:python && npm run build:mobile",
     "build:node": "npm run db:generate && npm run build:packages && npm run build --workspace @ruach/api --workspace @ruach/notification-worker --workspace @ruach/worker --workspace @ruach/admin",
@@ -52,13 +56,16 @@
     "build:mobile": "node scripts/run-in.mjs apps/mobile flutter build apk --debug",
     "test": "npm run test:node && npm run test:python && npm run test:mobile",
     "test:node": "npm run test --workspaces --if-present",
+    "test:clamav": "node scripts/clamav-proof.mjs",
     "test:python": "node scripts/run-python.mjs pytest agents",
     "test:mobile": "node scripts/run-in.mjs apps/mobile flutter test",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run db:validate && npm run db:migration:check && npm run build && npm run test && npm run infra:validate",
     "db:generate": "npm run generate --workspace @ruach/database",
+    "db:migrate": "node scripts/with-env.mjs npm run migrate:deploy --workspace @ruach/database",
     "db:migration:check": "npm run migration:check --workspace @ruach/database",
     "db:validate": "npm run validate --workspace @ruach/database",
     "db:seed": "node scripts/with-env.mjs npm run seed --workspace @ruach/database",
+    "db:seed:test": "node scripts/with-env.mjs --test-database npm run seed --workspace @ruach/database",
     "db:test:setup": "node scripts/with-env.mjs npm run test:setup --workspace @ruach/database",
     "infra:validate": "docker compose --env-file .env.example config --quiet",
     "infra:up": "node scripts/infra-up.mjs",

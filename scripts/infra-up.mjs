@@ -27,8 +27,8 @@ runDocker([
   '--wait',
   'postgres',
   'redis',
-  'minio',
+  's3mock',
   'mailpit',
   'clamav',
 ]);
-runDocker([...composeArguments, 'run', '--rm', 'minio-init']);
+runDocker([...composeArguments, 'run', '--rm', 's3-init']);

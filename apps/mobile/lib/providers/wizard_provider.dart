@@ -1,15 +1,25 @@
+import 'package:decimal/decimal.dart';
 import 'package:flutter/foundation.dart';
 
 class WizardProvider extends ChangeNotifier {
+  /// Same canonical shape the API enforces (`risk-policy.dto.ts`): no leading
+  /// zeros, at most 6 fractional digits, no exponent.
+  static final RegExp _riskLimitPattern = RegExp(
+    r'^(?:0|[1-9]\d{0,13})(?:\.\d{1,6})?$',
+  );
+
   String? _selectedAccountId;
   String? _selectedArtifactId;
   String? _selectedVersionId;
   String? _selectedSetFile;
   String _selectedSymbol = 'EURUSD';
   String _selectedTimeframe = 'H1';
-  String? _selectedRiskPolicyId;
-  double? _maxDrawdown;
-  double? _maxDailyLoss;
+
+  // Risk limits are money amounts in the demo account's currency, kept as the
+  // typed text and sent as canonical decimal strings — never as percentages
+  // and never through binary floating point.
+  String _maxDailyLossInput = '';
+  String _maxAccountDrawdownInput = '';
   int _currentStep = 0;
 
   String? get selectedAccountId => _selectedAccountId;
@@ -18,16 +28,49 @@ class WizardProvider extends ChangeNotifier {
   String? get selectedSetFile => _selectedSetFile;
   String get selectedSymbol => _selectedSymbol;
   String get selectedTimeframe => _selectedTimeframe;
-  String? get selectedRiskPolicyId => _selectedRiskPolicyId;
-  double? get maxDrawdown => _maxDrawdown;
-  double? get maxDailyLoss => _maxDailyLoss;
+  String get maxDailyLossInput => _maxDailyLossInput;
+  String get maxAccountDrawdownInput => _maxAccountDrawdownInput;
   int get currentStep => _currentStep;
 
-  bool get isComplete =>
+  /// Returns an error message for a risk-limit input, or null when the value
+  /// is a valid positive decimal amount with at most 6 fractional digits.
+  static String? riskLimitError(String rawInput) {
+    final input = rawInput.trim();
+    if (input.isEmpty) return 'Enter an amount.';
+    if (!_riskLimitPattern.hasMatch(input)) {
+      return 'Use digits only, with at most 6 decimal places (for example 500.00).';
+    }
+    final value = Decimal.tryParse(input);
+    if (value == null || value <= Decimal.zero) {
+      return 'The amount must be greater than zero.';
+    }
+    return null;
+  }
+
+  bool get hasValidRiskLimits =>
+      riskLimitError(_maxDailyLossInput) == null &&
+      riskLimitError(_maxAccountDrawdownInput) == null;
+
+  /// The account, EA, symbol and timeframe selections — everything the wizard
+  /// needs except the risk limits.
+  bool get hasRequiredSelections =>
       _selectedAccountId != null &&
       _selectedArtifactId != null &&
       _selectedSymbol.isNotEmpty &&
       _selectedTimeframe.isNotEmpty;
+
+  bool get isComplete => hasRequiredSelections && hasValidRiskLimits;
+
+  /// The canonical decimal string for a limit, or null while the typed value
+  /// is invalid. The validated input already matches the API's canonical
+  /// decimal shape, so it is sent verbatim.
+  String? get maxDailyLossValue => riskLimitError(_maxDailyLossInput) == null
+      ? _maxDailyLossInput.trim()
+      : null;
+  String? get maxAccountDrawdownValue =>
+      riskLimitError(_maxAccountDrawdownInput) == null
+      ? _maxAccountDrawdownInput.trim()
+      : null;
 
   void setAccount(String id) {
     _selectedAccountId = id;
@@ -37,6 +80,9 @@ class WizardProvider extends ChangeNotifier {
   void setArtifact(String id, {String? versionId}) {
     _selectedArtifactId = id;
     _selectedVersionId = versionId;
+    // A settings-file choice belongs to exactly one EA; choosing another EA
+    // must never submit the previous EA's choice.
+    _selectedSetFile = null;
     notifyListeners();
   }
 
@@ -60,10 +106,13 @@ class WizardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setRiskPolicy(String? id, {double? maxDrawdown, double? maxDailyLoss}) {
-    _selectedRiskPolicyId = id;
-    if (maxDrawdown != null) _maxDrawdown = maxDrawdown;
-    if (maxDailyLoss != null) _maxDailyLoss = maxDailyLoss;
+  void setMaxDailyLossInput(String value) {
+    _maxDailyLossInput = value;
+    notifyListeners();
+  }
+
+  void setMaxAccountDrawdownInput(String value) {
+    _maxAccountDrawdownInput = value;
     notifyListeners();
   }
 
@@ -93,9 +142,8 @@ class WizardProvider extends ChangeNotifier {
     _selectedSetFile = null;
     _selectedSymbol = 'EURUSD';
     _selectedTimeframe = 'H1';
-    _selectedRiskPolicyId = null;
-    _maxDrawdown = null;
-    _maxDailyLoss = null;
+    _maxDailyLossInput = '';
+    _maxAccountDrawdownInput = '';
     _currentStep = 0;
     notifyListeners();
   }

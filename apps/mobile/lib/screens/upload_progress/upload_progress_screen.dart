@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../components/file_size.dart';
 import '../../design_system.dart';
 import '../../providers/artifacts_provider.dart';
 
@@ -69,9 +70,15 @@ class _UploadProgressScreenState extends State<UploadProgressScreen> {
                 child: CircularProgressIndicator(strokeWidth: 3),
               ),
               const SizedBox(height: RuachSpacing.xl),
+              // Filenames are unbounded and this is the largest type on the
+              // screen; capped so a long one can't grow the column past the
+              // viewport at a doubled system font.
               Text(
                 'Uploading ${art?.fileName ?? 'file'}',
                 style: RuachTypography.titleLarge(isDark),
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: RuachSpacing.sm),
               Text(
@@ -83,7 +90,7 @@ class _UploadProgressScreenState extends State<UploadProgressScreen> {
               if (art != null) ...[
                 const SizedBox(height: RuachSpacing.lg),
                 Text(
-                  '${(art.fileSize / 1024).toStringAsFixed(0)} KB',
+                  formatArtifactFileSize(art.fileSize),
                   style: RuachTypography.bodySmall(isDark),
                 ),
               ],

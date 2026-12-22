@@ -234,6 +234,14 @@ describe('TerminalService independent safety evidence ingestion', () => {
         safetyEpoch: { increment: 1 },
       }),
     });
+    // Resolving releases the key, so a later breach of the same rule opens a
+    // new incident instead of joining the resolved one.
+    expect(prisma.riskIncident.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deploymentId, status: 'ACKNOWLEDGED' },
+        data: expect.objectContaining({ status: 'RESOLVED', activeKey: null }),
+      }),
+    );
     expect(audit.append).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'SAFETY_RECONCILIATION_COMPLETED' }),
     );

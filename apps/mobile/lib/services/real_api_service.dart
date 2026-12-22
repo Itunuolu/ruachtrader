@@ -5,11 +5,13 @@ import '../models/user.dart';
 import '../models/trading_account.dart';
 import '../models/ea_artifact.dart';
 import '../models/deployment.dart';
+import '../models/deployment_command.dart';
 import '../models/risk_policy.dart';
 import '../models/dashboard_data.dart';
 import '../models/notification_item.dart';
 import '../models/deployment_log.dart';
 import '../models/chart_analysis.dart';
+import '../models/server_enums.dart';
 import 'api_service.dart';
 import 'api_client.dart';
 import 'secure_storage_service.dart';
@@ -167,8 +169,14 @@ class RealApiService implements ApiService {
 
   @override
   Future<void> logout() async {
-    await _client.post('/v1/auth/logout');
-    await _clearTokens();
+    // Local credentials must be discarded even when the server cannot be
+    // reached. Otherwise a failed logout leaves the app stuck retrying the
+    // same invalid session and prevents a fresh device-workspace bootstrap.
+    try {
+      await _client.post('/v1/auth/logout');
+    } finally {
+      await _clearTokens();
+    }
   }
 
   @override
@@ -249,10 +257,15 @@ class RealApiService implements ApiService {
 
   @override
   Future<User> updateProfile({String? displayName}) async {
-    final resp = await _client.patch('/v1/auth/profile', body: {});
+    // The request carried an empty body, so the server saved nothing and the
+    // new name lived only until the app restarted. It is sent, and the user
+    // is read back from the server so the app shows what was actually stored.
+    final resp = await _client.patch(
+      '/v1/auth/profile',
+      body: {'displayName': ?displayName},
+    );
     if (!resp.isSuccess) throw Exception(_err(resp));
-    _currentUser = _currentUser?.copyWith(displayName: displayName);
-    return _currentUser!;
+    return getProfile();
   }
 
   @override
@@ -335,7 +348,7 @@ class RealApiService implements ApiService {
             serverObj?['brokerName'] as String? ??
             '',
         server: serverObj?['name'] as String? ?? '',
-        accountStatus: m['status'] as String? ?? 'pending',
+        accountStatus: accountStatusFromServer(m['status']),
         verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
             .toLowerCase(),
         verificationReason: m['rejectedReasonCode'] as String?,
@@ -364,7 +377,7 @@ class RealApiService implements ApiService {
           serverObj?['brokerName'] as String? ??
           '',
       server: serverObj?['name'] as String? ?? '',
-      accountStatus: m['status'] as String? ?? 'pending',
+      accountStatus: accountStatusFromServer(m['status']),
       verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
           .toLowerCase(),
       verificationReason: m['rejectedReasonCode'] as String?,
@@ -406,7 +419,7 @@ class RealApiService implements ApiService {
           serverObj?['brokerName'] as String? ??
           broker,
       server: serverObj?['name'] as String? ?? server,
-      accountStatus: m['status'] as String? ?? 'connecting',
+      accountStatus: accountStatusFromServer(m['status']),
       verificationStatus: (m['verificationStatus'] as String? ?? 'pending')
           .toLowerCase(),
       isDemo: true,
@@ -466,6 +479,9 @@ class RealApiService implements ApiService {
       fileSize: json['fileSizeBytes'] as int? ?? 0,
       scanStatus: _mapArtifactStatus(json['status'] as String? ?? 'PENDING'),
       scanResult: json['rejectReason'] as String?,
+      // Detail responses carry the `settings` object; list responses never do,
+      // so a summary artifact always reports false until the detail is loaded.
+      hasSettingsFile: EaArtifact.hasVerifiedSettings(json),
       versions: (versionsJson ?? [])
           .map(
             (v) => EaVersion(
@@ -473,7 +489,12 @@ class RealApiService implements ApiService {
               // them. The library only needs the version count.
               id: v['id'] as String? ?? '',
               version: v['versionLabel'] as String,
-              fileName: v['storageKey'] as String? ?? '',
+              // Deliberately not `storageKey`: that is the internal object
+              // path (`users/<uuid>/artifacts/<uuid>.ex5`) and must not reach
+              // the UI. `EaVersion` has no filename column of its own — the
+              // filename belongs to the artifact — so there is nothing safe to
+              // put here and the version card shows the size instead.
+              fileName: '',
               fileSize: v['fileSizeBytes'] as int? ?? 0,
               createdAt: DateTime.parse(v['createdAt'] as String),
             ),
@@ -497,8 +518,9 @@ class RealApiService implements ApiService {
       case 'READY':
         return 'clean';
       case 'QUARANTINED':
-      case 'REJECTED':
         return 'malicious';
+      case 'REJECTED':
+        return 'rejected';
       case 'DELETED':
         return 'deleted';
       default:
@@ -507,7 +529,6 @@ class RealApiService implements ApiService {
   }
 
   String? _pendingArtifactId;
-  String? _pendingStorageKey;
 
   @override
   Future<String> getPresignedUploadUrl({
@@ -526,27 +547,53 @@ class RealApiService implements ApiService {
     if (!resp.isSuccess) throw Exception(_err(resp));
     final m = resp.data as Map<String, dynamic>;
     _pendingArtifactId = m['id'] as String;
-    _pendingStorageKey = m['storageKey'] as String;
     return m['uploadUrl'] as String;
+  }
+
+  @override
+  Future<String> getPresignedSettingsUploadUrl({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    final id = _pendingArtifactId;
+    if (id == null) {
+      throw Exception('No pending upload — start the EA upload first');
+    }
+    final resp = await _client.post(
+      '/v1/artifacts/$id/settings',
+      body: {'originalFilename': fileName, 'fileSizeBytes': fileSize},
+    );
+    if (!resp.isSuccess) throw Exception(_err(resp));
+    final m = resp.data as Map<String, dynamic>;
+    return m['uploadUrl'] as String;
+  }
+
+  // The API finds the uploaded object through the pending artifact, so the
+  // request carries no storage key and the upload responses return none.
+  @override
+  Future<void> confirmSettingsUpload({
+    required String fileName,
+    required int fileSize,
+  }) async {
+    final id = _pendingArtifactId;
+    if (id == null) {
+      throw Exception('No pending upload — start the EA upload first');
+    }
+    final resp = await _client.post('/v1/artifacts/$id/settings/verify');
+    if (!resp.isSuccess) throw Exception(_err(resp));
   }
 
   @override
   Future<EaArtifact> confirmUpload({
     required String fileName,
     required int fileSize,
-    required String storageKey,
   }) async {
     final id = _pendingArtifactId;
     if (id == null) {
       throw Exception('No pending upload — call getPresignedUploadUrl first');
     }
     _pendingArtifactId = null;
-    final key = _pendingStorageKey ?? storageKey;
-    _pendingStorageKey = null;
-    final resp = await _client.post(
-      '/v1/artifacts/$id/verify',
-      body: {'storageKey': key, 'expectedSizeBytes': fileSize},
-    );
+    final resp = await _client.post('/v1/artifacts/$id/verify');
     if (!resp.isSuccess) throw Exception(_err(resp));
     return getArtifact(id);
   }
@@ -629,9 +676,6 @@ class RealApiService implements ApiService {
     String? setFileName,
     required String symbol,
     required String timeframe,
-    String? riskPolicyId,
-    double? maxDrawdown,
-    double? maxDailyLoss,
   }) async {
     final body = <String, dynamic>{
       'accountId': accountId,
@@ -641,58 +685,88 @@ class RealApiService implements ApiService {
     };
     if (versionId != null) body['versionId'] = versionId;
     if (setFileName != null) body['setFileName'] = setFileName;
-    if (riskPolicyId != null) body['riskPolicyId'] = riskPolicyId;
     final resp = await _client.post('/v1/deployments', body: body);
     if (!resp.isSuccess) throw Exception(_err(resp));
     return _buildDeployment(resp.data as Map<String, dynamic>);
   }
 
   @override
-  Future<void> startDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/start');
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> stopDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/stop');
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> restartTerminal(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/restart-terminal');
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> disableAutomatedTrading(String id) async {
+  Future<RiskPolicy> createRiskPolicy(
+    String deploymentId, {
+    required String maxDailyLoss,
+    required String maxAccountDrawdown,
+  }) async {
+    // Both values are amounts in the demo account's currency (the risk engine
+    // compares them with money values), already canonical Decimal strings.
     final resp = await _client.post(
-      '/v1/deployments/$id/disable-automated-trading',
+      '/v1/deployments/$deploymentId/risk-policy',
+      body: {
+        'maxDailyLoss': maxDailyLoss,
+        'maxAccountDrawdown': maxAccountDrawdown,
+      },
     );
     if (!resp.isSuccess) throw Exception(_err(resp));
+    return RiskPolicy.fromJson(resp.data as Map<String, dynamic>);
   }
 
   @override
-  Future<void> closePosition(String deploymentId, String positionId) async {
-    final resp = await _client.post(
-      '/v1/deployments/$deploymentId/positions/$positionId/close',
+  Future<DeploymentCommand> startDeployment(String id) =>
+      _admit('/v1/deployments/$id/start');
+
+  @override
+  Future<DeploymentCommand> stopDeployment(String id) =>
+      _admit('/v1/deployments/$id/stop');
+
+  @override
+  Future<DeploymentCommand> restartTerminal(String id) =>
+      _admit('/v1/deployments/$id/restart-terminal');
+
+  @override
+  Future<DeploymentCommand> disableAutomatedTrading(String id) =>
+      _admit('/v1/deployments/$id/disable-automated-trading');
+
+  @override
+  Future<DeploymentCommand> closePosition(
+    String deploymentId,
+    String positionId,
+  ) => _admit('/v1/deployments/$deploymentId/positions/$positionId/close');
+
+  @override
+  Future<DeploymentCommand> closeAllPositions(String deploymentId) =>
+      _admit('/v1/deployments/$deploymentId/positions/close-all');
+
+  @override
+  Future<DeploymentCommand> terminateDeployment(String id) =>
+      _admit('/v1/deployments/$id/terminate');
+
+  /// Admits a command and returns what the server recorded for it. A `202`
+  /// means the command was accepted for delivery, never that it ran: only
+  /// reading the command back until it is final says what the terminal did.
+  Future<DeploymentCommand> _admit(String path) async {
+    final resp = await _client.post(path);
+    if (!resp.isSuccess) throw Exception(_err(resp));
+    return DeploymentCommand.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  @override
+  Future<List<DeploymentCommand>> getCommands(String deploymentId) async {
+    final resp = await _client.get('/v1/deployments/$deploymentId/commands');
+    if (!resp.isSuccess) throw Exception(_err(resp));
+    return (_list(resp) ?? [])
+        .map((j) => DeploymentCommand.fromJson(j as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<DeploymentCommand> getCommand(
+    String deploymentId,
+    String commandId,
+  ) async {
+    final resp = await _client.get(
+      '/v1/deployments/$deploymentId/commands/$commandId',
     );
     if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> closeAllPositions(String deploymentId) async {
-    final resp = await _client.post(
-      '/v1/deployments/$deploymentId/positions/close-all',
-    );
-    if (!resp.isSuccess) throw Exception(_err(resp));
-  }
-
-  @override
-  Future<void> terminateDeployment(String id) async {
-    final resp = await _client.post('/v1/deployments/$id/terminate');
-    if (!resp.isSuccess) throw Exception(_err(resp));
+    return DeploymentCommand.fromJson(resp.data as Map<String, dynamic>);
   }
 
   @override
@@ -752,8 +826,10 @@ class RealApiService implements ApiService {
       timeframe: json['timeframe'] as String? ?? 'H1',
       riskPolicyId: json['riskPolicyId'] as String?,
       lastError: json['lastError'] as String?,
-      terminalStatus: json['terminalStatus'] as String?,
-      eaStatus: json['eaStatus'] as String?,
+      // Enumerations arrive as `ONLINE` / `RUNNING`; the screens compare
+      // lower-case names.
+      terminalStatus: serverEnum(json['terminalStatus']),
+      eaStatus: serverEnum(json['eaStatus']),
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
     );

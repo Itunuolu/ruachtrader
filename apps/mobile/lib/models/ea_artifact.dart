@@ -7,6 +7,12 @@ class EaArtifact {
   final String? scanResult;
   final String? scanError;
   final List<EaVersion> versions;
+
+  /// True only when a detail response proves the EA carries a *verified*
+  /// settings artifact. List responses never include the `settings` object, so
+  /// this is false there and cannot be trusted until the detail is fetched.
+  final bool hasSettingsFile;
+
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -19,9 +25,18 @@ class EaArtifact {
     this.scanResult,
     this.scanError,
     this.versions = const [],
+    this.hasSettingsFile = false,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  /// Mirrors the server's own deployment rule: `setFileName` is accepted only
+  /// when the artifact's settings object reports `verified`, which is true once
+  /// the server has hashed the uploaded file.
+  static bool hasVerifiedSettings(Map<String, dynamic> json) {
+    final settings = json['settings'];
+    return settings is Map && settings['verified'] == true;
+  }
 
   factory EaArtifact.fromJson(Map<String, dynamic> json) => EaArtifact(
     id: json['id'] as String,
@@ -36,6 +51,7 @@ class EaArtifact {
             ?.map((v) => EaVersion.fromJson(v as Map<String, dynamic>))
             .toList() ??
         [],
+    hasSettingsFile: hasVerifiedSettings(json),
     createdAt: DateTime.parse(json['createdAt'] as String),
     updatedAt: DateTime.parse(json['updatedAt'] as String),
   );
@@ -49,6 +65,7 @@ class EaArtifact {
     String? scanResult,
     String? scanError,
     List<EaVersion>? versions,
+    bool? hasSettingsFile,
   }) => EaArtifact(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -58,6 +75,7 @@ class EaArtifact {
     scanResult: scanResult ?? this.scanResult,
     scanError: scanError ?? this.scanError,
     versions: versions ?? this.versions,
+    hasSettingsFile: hasSettingsFile ?? this.hasSettingsFile,
     createdAt: createdAt,
     updatedAt: updatedAt,
   );

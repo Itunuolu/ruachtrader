@@ -37,7 +37,7 @@ export class DeviceController {
     @Req() request: Request,
   ) {
     const correlationId = request.headers['x-correlation-id'] as string | undefined;
-    return this.deviceService.registerDevice(user.sub, input, correlationId);
+    return this.deviceService.registerDevice(user.sub, input, user.sessionId, correlationId);
   }
 
   @Get('current')
@@ -60,6 +60,6 @@ export class DeviceController {
   @HttpCode(HttpStatus.NO_CONTENT)
   public async revokeDevice(@CurrentUser() user: CurrentUserType, @Req() request: Request) {
     const correlationId = request.headers['x-correlation-id'] as string | undefined;
-    return this.deviceService.revokeDevice(user.sub, correlationId);
+    return this.deviceService.revokeDevice(user.sub, user.sessionId, correlationId);
   }
 }

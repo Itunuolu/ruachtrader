@@ -2,7 +2,6 @@ import {
   Inject,
   Injectable,
   NotFoundException,
-  ForbiddenException,
   ConflictException,
   BadRequestException,
   UnprocessableEntityException,
@@ -14,7 +13,14 @@ import type { PrismaClient, EaArtifactStatus } from '@ruach/database' with {
   'resolution-mode': 'import',
 };
 import type { AuditSink } from '@ruach/audit';
+import { JsonLogger } from '@ruach/observability';
 import { DI_TOKENS } from '../common/di-tokens.js';
+import {
+  EA_SCAN_QUEUE_NAME,
+  publishOutboxRecord,
+  scanOutboxData,
+  toOutboxRecord,
+} from '../common/outbox.js';
 import type { CreateArtifactInput, CreateSettingsInput } from './dto/artifact.dto.js';
 import {
   normalizeFilename,
@@ -37,6 +43,8 @@ export class ArtifactsService {
     @Inject(DI_TOKENS.EA_SCAN_QUEUE) private readonly scanQueue: Queue,
     private readonly storageService: StorageService,
   ) {}
+
+  private readonly logger = new JsonLogger('ruach-api');
 
   public async createEx5Upload(userId: string, input: CreateArtifactInput, correlationId?: string) {
     const normalizedName = normalizeFilename(input.originalFilename);
@@ -81,10 +89,12 @@ export class ArtifactsService {
       metadataSafe: { displayName: input.displayName, fileSizeBytes: input.fileSizeBytes },
     });
 
+    // The object key is an internal storage detail and is not returned: the
+    // client uploads through this one URL, and finalization must never take
+    // a key from the client.
     return {
       id: artifact.id,
       uploadUrl,
-      storageKey,
       expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     };
   }
@@ -96,11 +106,8 @@ export class ArtifactsService {
     correlationId?: string,
   ) {
     const artifact = await this.prisma.eaArtifact.findUnique({ where: { id: artifactId } });
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Settings can be changed only while the artifact is pending');
@@ -149,7 +156,6 @@ export class ArtifactsService {
     return {
       id: settings.id,
       uploadUrl,
-      storageKey,
       expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     };
   }
@@ -159,8 +165,9 @@ export class ArtifactsService {
       where: { id: artifactId },
       include: { settings: true },
     });
-    if (!artifact) throw new NotFoundException('Artifact not found');
-    if (artifact.userId !== userId) throw new ForbiddenException();
+    if (!artifact || artifact.userId !== userId) {
+      throw new NotFoundException('Artifact not found');
+    }
     if (!artifact.settings) throw new NotFoundException('Settings artifact not found');
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Settings can be verified only while the artifact is pending');
@@ -206,11 +213,8 @@ export class ArtifactsService {
       include: { versions: { orderBy: { createdAt: 'desc' }, take: 1 } },
     });
 
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
     if (artifact.status !== ('PENDING' as EaArtifactStatus)) {
       throw new ConflictException('Artifact is not in PENDING state');
@@ -226,16 +230,20 @@ export class ArtifactsService {
       objectData.contentLength !== actualSizeBytes ||
       actualSizeBytes !== artifact.fileSizeBytes
     ) {
-      await this.updateStatus(
-        artifact.id,
-        'REJECTED' as EaArtifactStatus,
+      await this.rejectEx5Artifact(
+        artifact,
+        'SIZE_MISMATCH',
         'Uploaded file size did not match the declared size',
+        correlationId,
+        { declaredSizeBytes: artifact.fileSizeBytes, actualSizeBytes },
       );
       throw new BadRequestException('Uploaded file size does not match the declared size');
     }
 
     if (actualSizeBytes > MAX_EX5_SIZE) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'File too large');
+      await this.rejectEx5Artifact(artifact, 'SIZE_EXCEEDED', 'File too large', correlationId, {
+        actualSizeBytes,
+      });
       throw new BadRequestException('File exceeds maximum size');
     }
 
@@ -243,15 +251,32 @@ export class ArtifactsService {
 
     const contentRejectionReason = getEx5ContentRejectionReason(objectData.body);
     if (contentRejectionReason) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, contentRejectionReason);
+      await this.rejectEx5Artifact(
+        artifact,
+        'CONTENT_REJECTED',
+        contentRejectionReason,
+        correlationId,
+        { sha256, actualSizeBytes },
+      );
       throw new BadRequestException(contentRejectionReason);
     }
 
     const existingDuplicate = await this.prisma.eaArtifact.findFirst({
-      where: { sha256, status: { not: 'DELETED' as EaArtifactStatus }, id: { not: artifactId } },
+      where: {
+        userId,
+        sha256,
+        status: { not: 'DELETED' as EaArtifactStatus },
+        id: { not: artifactId },
+      },
     });
     if (existingDuplicate) {
-      await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, 'Duplicate artifact');
+      await this.rejectEx5Artifact(
+        artifact,
+        'DUPLICATE_CONTENT',
+        'Duplicate artifact',
+        correlationId,
+        { sha256 },
+      );
       throw new ConflictException('A file with the same content already exists');
     }
 
@@ -260,7 +285,7 @@ export class ArtifactsService {
 
     await this.storageService.copyObject(artifact.storageKey, versionStorageKey);
 
-    const versionId = await this.prisma.$transaction(async (tx) => {
+    const { outbox } = await this.prisma.$transaction(async (tx) => {
       await tx.eaArtifact.update({
         where: { id: artifact.id },
         data: {
@@ -287,17 +312,21 @@ export class ArtifactsService {
           result: null,
         },
       });
-      return version.id;
+
+      const outbox = await tx.outboxMessage.create({
+        data: scanOutboxData(version.id, versionStorageKey, sha256),
+      });
+      return { versionId: version.id, outbox };
     });
 
-    await this.scanQueue.add(
-      'scan',
-      {
-        eaVersionId: versionId,
-        storageKey: versionStorageKey,
-        sha256,
-      },
-      { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+    // The scan request is committed together with the SCANNING transition, so
+    // a queue outage here only delays the scan: the worker's outbox relay
+    // republishes the row. The request itself has already succeeded.
+    await publishOutboxRecord(
+      this.prisma,
+      { [EA_SCAN_QUEUE_NAME]: this.scanQueue },
+      toOutboxRecord(outbox),
+      this.logger,
     );
 
     await this.auditSink.append({
@@ -345,15 +374,12 @@ export class ArtifactsService {
             scans: { orderBy: { createdAt: 'desc' }, take: 1 },
           },
         },
-        settings: { select: { id: true, fileSizeBytes: true, createdAt: true } },
+        settings: { select: { id: true, fileSizeBytes: true, createdAt: true, sha256: true } },
       },
     });
 
-    if (!artifact) {
+    if (!artifact || artifact.userId !== userId) {
       throw new NotFoundException('Artifact not found');
-    }
-    if (artifact.userId !== userId) {
-      throw new ForbiddenException();
     }
 
     const downloadUrl =
@@ -379,36 +405,91 @@ export class ArtifactsService {
         createdAt: v.createdAt,
         scanResult: v.scans[0]?.result ?? null,
       })),
-      settings: artifact.settings ?? null,
+      // `verified` states the fact the deployment rule is built on (a stored
+      // `sha256`): a client may offer the settings file to a deployment only
+      // when it is true. The stored object key stays out of the response.
+      settings: artifact.settings
+        ? {
+            id: artifact.settings.id,
+            fileSizeBytes: artifact.settings.fileSizeBytes,
+            createdAt: artifact.settings.createdAt,
+            verified: artifact.settings.sha256 !== null,
+          }
+        : null,
     };
   }
 
+  /**
+   * Removes an artifact from use. The stored objects are kept: physical
+   * deletion waits for an approved retention policy.
+   */
   public async removeArtifact(userId: string, artifactId: string, correlationId?: string) {
     const artifact = await this.prisma.eaArtifact.findUnique({
       where: { id: artifactId },
+      select: { userId: true },
     });
 
     if (!artifact) {
       throw new NotFoundException('Artifact not found');
     }
+    // Refused quietly, as an absent artifact would be: a cross-user lookup
+    // must not reveal that the artifact exists. The refusal is still audited.
     if (artifact.userId !== userId) {
-      throw new ForbiddenException();
+      await this.auditArtifactRemoval(
+        userId,
+        artifactId,
+        undefined,
+        'REJECTED',
+        { reasonCode: 'NOT_OWNER' },
+        correlationId,
+      );
+      throw new NotFoundException('Artifact not found');
     }
 
-    await this.prisma.eaArtifact.update({
-      where: { id: artifactId },
+    // The condition is part of the update, so a deployment created between
+    // the lookup and this statement still stops the removal.
+    const removed = await this.prisma.eaArtifact.updateMany({
+      where: {
+        id: artifactId,
+        userId,
+        deployments: { none: { status: { notIn: ['TERMINATED'] } } },
+      },
       data: { status: 'DELETED' as EaArtifactStatus, deletedAt: new Date() },
     });
+    if (removed.count !== 1) {
+      await this.auditArtifactRemoval(
+        userId,
+        artifactId,
+        userId,
+        'REJECTED',
+        { reasonCode: 'ARTIFACT_IN_USE' },
+        correlationId,
+      );
+      throw new ConflictException('Terminate the deployments using this artifact first');
+    }
 
-    await this.auditSink.append({
+    await this.auditArtifactRemoval(userId, artifactId, userId, 'SUCCEEDED', {}, correlationId);
+  }
+
+  private auditArtifactRemoval(
+    userId: string,
+    artifactId: string,
+    ownerUserId: string | undefined,
+    outcome: 'SUCCEEDED' | 'REJECTED',
+    reason: { reasonCode?: string },
+    correlationId?: string,
+  ) {
+    return this.auditSink.append({
       action: 'EA_ARTIFACT_DELETED',
       actorType: 'USER',
       actorUserId: userId,
       targetType: 'EA_ARTIFACT',
-      targetId: artifact.id,
-      targetOwnerUserId: userId,
-      outcome: 'SUCCEEDED',
+      targetId: artifactId,
+      // Left out for a caller who does not own the artifact.
+      ...(ownerUserId !== undefined && { targetOwnerUserId: ownerUserId }),
+      outcome,
       ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: reason,
     });
   }
 
@@ -416,6 +497,34 @@ export class ArtifactsService {
     await this.prisma.eaArtifact.update({
       where: { id: artifactId },
       data: { status, ...(rejectReason !== undefined && { rejectReason }) },
+    });
+  }
+
+  /**
+   * Move an artifact to a terminal REJECTED state and audit the decision.
+   * Rejecting an upload is a security-relevant transition, so it must leave a
+   * trail; `reason` is the same operator- and user-facing text persisted on the
+   * artifact and carries no artifact content.
+   */
+  private async rejectEx5Artifact(
+    artifact: { id: string; userId: string },
+    reasonCode: string,
+    reason: string,
+    correlationId: string | undefined,
+    metadataSafe: Record<string, unknown> = {},
+  ): Promise<void> {
+    await this.updateStatus(artifact.id, 'REJECTED' as EaArtifactStatus, reason);
+    await this.auditSink.append({
+      action: 'EA_ARTIFACT_VALIDATION_REJECTED',
+      actorType: 'USER',
+      actorUserId: artifact.userId,
+      targetType: 'EA_ARTIFACT',
+      targetId: artifact.id,
+      targetOwnerUserId: artifact.userId,
+      outcome: 'REJECTED',
+      reasonCode,
+      ...(correlationId !== undefined && { correlationId }),
+      metadataSafe: { reason, ...metadataSafe },
     });
   }
 }

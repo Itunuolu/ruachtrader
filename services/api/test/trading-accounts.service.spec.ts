@@ -2,6 +2,7 @@ import { TradingAccountsService } from '../src/trading-accounts/trading-accounts
 import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'import' };
 import type { AuditSink } from '@ruach/audit' with { 'resolution-mode': 'import' };
 import type { EncryptionProvider } from '@ruach/encryption' with { 'resolution-mode': 'import' };
+import { refusal } from './helpers/refusal';
 
 function createMockPrisma(): PrismaClient {
   const prisma = {
@@ -262,13 +263,17 @@ describe('TradingAccountsService', () => {
       expect(result).not.toHaveProperty('password');
     });
 
-    it('enforces ownership: trader cannot see another users account', async () => {
+    it('answers a request for another trader account exactly as an absent one', async () => {
       (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue({
         id: 'a1',
         userId: 'other-user',
       });
+      const foreign = await refusal(() => service.getAccount('user-1', 'a1'));
 
-      await expect(service.getAccount('user-1', 'a1')).rejects.toThrow();
+      (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(null);
+      const absent = await refusal(() => service.getAccount('user-1', 'a1'));
+
+      expect(foreign).toEqual(absent);
     });
 
     it('throws on non-existent account', async () => {
@@ -329,10 +334,14 @@ describe('TradingAccountsService', () => {
         id: 'a1',
         userId: 'other-user',
       });
+      const replace = () => service.replaceCredentials('user-1', 'a1', { password: 'pass' });
+      const foreign = await refusal(replace);
 
-      await expect(
-        service.replaceCredentials('user-1', 'a1', { password: 'pass' }),
-      ).rejects.toThrow();
+      (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(null);
+      const absent = await refusal(replace);
+
+      expect(foreign).toEqual(absent);
+      expect(encryption.encrypt).not.toHaveBeenCalled();
     });
   });
 
@@ -361,13 +370,18 @@ describe('TradingAccountsService', () => {
       );
     });
 
-    it('enforces ownership on removal', async () => {
+    it('answers a removal of another trader account exactly as an absent one', async () => {
       (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue({
         id: 'a1',
         userId: 'other-user',
       });
+      const foreign = await refusal(() => service.removeAccount('user-1', 'a1'));
 
-      await expect(service.removeAccount('user-1', 'a1')).rejects.toThrow();
+      (prisma.tradingAccount.findUnique as jest.Mock).mockResolvedValue(null);
+      const absent = await refusal(() => service.removeAccount('user-1', 'a1'));
+
+      expect(foreign).toEqual(absent);
+      expect(prisma.tradingAccount.update).not.toHaveBeenCalled();
     });
   });
 });

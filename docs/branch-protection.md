@@ -40,12 +40,20 @@ Every check in the CI workflow must pass before merging. The complete list:
 - `API contract tests` — `@ruach/contracts` package tests
 - `Python tests` — pytest for all Python agent packages
 - `Flutter checks` — dart format, flutter analyze, flutter test, flutter build
-- `End-to-end tests` — Playwright E2E test suite
+- `End-to-end tests` — Playwright against a live local stack: the API, the
+  worker and the notification worker on the test database, with PostgreSQL,
+  Redis, S3Mock, Mailpit and ClamAV from Docker compose. The dashboard browser
+  suites and the staff API suites are skipped until staff accounts exist to
+  sign in with.
 
 ### Infrastructure
-- `Infrastructure validation` — Docker compose config validation, service
-  startup, test database setup and seed
+- `Integration & infrastructure` — Docker compose config validation, service
+  startup, service connectivity, test database setup and seed, migration
+  rollback check, and the live ClamAV scan proof
 - `Docker compose image check` — Validates compose config and pulls images
+- `Terraform format & validation` — `terraform fmt -check` and
+  `terraform validate` for the staging root module and the Windows terminal
+  module
 
 ### Security
 - `Dependency scan` — `npm audit` and `safety` for npm and pip dependencies
@@ -112,8 +120,9 @@ gh api repos/OWNER/REPO/branches/main/protection \
       "Python tests",
       "Flutter checks",
       "End-to-end tests",
-      "Infrastructure validation",
+      "Integration & infrastructure",
       "Docker compose image check",
+      "Terraform format & validation",
       "Dependency scan",
       "Secret scan"
     ]

@@ -19,6 +19,7 @@ import {
   type CurrentUser as CurrentUserType,
 } from '../auth/current-user.decorator.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { CommandRateLimit, SafetyControlRateLimit } from '../common/rate-limits.js';
 import { createDeploymentSchema, type CreateDeploymentInput } from './dto/create-deployment.dto.js';
 import { admitCommandSchema, type AdmitCommandInput } from './dto/admit-command.dto.js';
 import {
@@ -54,6 +55,7 @@ export class DeploymentsController {
   }
 
   @Post(':id/commands')
+  @CommandRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
   public async admitCommand(
     @CurrentUser() user: CurrentUserType,
@@ -83,22 +85,40 @@ export class DeploymentsController {
     return this.deploymentsService.getEvents(user.sub, id);
   }
 
+  // Each per-action route admits its command through the same path as
+  // POST :id/commands, honours the same optional Idempotency-Key, and answers
+  // 202 with the admitted command or the refusal that stopped admission.
   @Post(':id/start')
+  @CommandRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
-  public async start(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
-    return this.deploymentsService.start(user.sub, id);
+  public async start(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
+  ) {
+    return this.deploymentsService.start(user.sub, id, idempotencyKey);
   }
 
   @Post(':id/stop')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
-  public async stop(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
-    return this.deploymentsService.stop(user.sub, id);
+  public async stop(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
+  ) {
+    return this.deploymentsService.stop(user.sub, id, idempotencyKey);
   }
 
   @Post(':id/terminate')
+  @SafetyControlRateLimit()
   @HttpCode(HttpStatus.ACCEPTED)
-  public async terminate(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
-    return this.deploymentsService.terminate(user.sub, id);
+  public async terminate(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
+  ) {
+    return this.deploymentsService.terminate(user.sub, id, idempotencyKey);
   }
 
   @Get(':id/positions')
@@ -224,33 +244,47 @@ export class DeploymentsController {
   }
 
   @Post(':id/restart-terminal')
-  @HttpCode(HttpStatus.OK)
-  public async restartTerminal(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
-    return this.deploymentsService.restartTerminal(user.sub, id);
+  @CommandRateLimit()
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async restartTerminal(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
+  ) {
+    return this.deploymentsService.restartTerminal(user.sub, id, idempotencyKey);
   }
 
   @Post(':id/disable-automated-trading')
-  @HttpCode(HttpStatus.OK)
+  @SafetyControlRateLimit()
+  @HttpCode(HttpStatus.ACCEPTED)
   public async disableAutomatedTrading(
     @CurrentUser() user: CurrentUserType,
     @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
   ) {
-    return this.deploymentsService.disableAutomatedTrading(user.sub, id);
+    return this.deploymentsService.disableAutomatedTrading(user.sub, id, idempotencyKey);
   }
 
   @Post(':id/positions/:positionId/close')
-  @HttpCode(HttpStatus.OK)
+  @SafetyControlRateLimit()
+  @HttpCode(HttpStatus.ACCEPTED)
   public async closePosition(
     @CurrentUser() user: CurrentUserType,
     @Param('id') id: string,
     @Param('positionId') positionId: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
   ) {
-    return this.deploymentsService.closePosition(user.sub, id, positionId);
+    return this.deploymentsService.closePosition(user.sub, id, positionId, idempotencyKey);
   }
 
   @Post(':id/positions/close-all')
-  @HttpCode(HttpStatus.OK)
-  public async closeAllPositions(@CurrentUser() user: CurrentUserType, @Param('id') id: string) {
-    return this.deploymentsService.closeAllPositions(user.sub, id);
+  @SafetyControlRateLimit()
+  @HttpCode(HttpStatus.ACCEPTED)
+  public async closeAllPositions(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Headers('Idempotency-Key') idempotencyKey?: string,
+  ) {
+    return this.deploymentsService.closeAllPositions(user.sub, id, idempotencyKey);
   }
 }

@@ -101,7 +101,7 @@ Do not claim that a check passed unless it was run successfully. If a required c
 
 ## Build and test commands
 
-The repository is scaffolded. All commands below are verified and authoritative. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
+All commands below are verified and authoritative. Do not invent package-manager choices, workspace scripts, service paths, or CI commands.
 
 Unless a subsection says otherwise, run commands from the repository root.
 
@@ -161,8 +161,12 @@ npm run build --workspace @ruach/api
 npm run test --workspace @ruach/api
 ```
 
-The API's only explicitly public M1 endpoints are `GET /health/live` and
-`GET /health/ready`.
+The explicitly public API endpoints are `GET /health/live`, `GET /health/ready`,
+and seven unauthenticated identity routes under `/v1/auth`: `device-workspaces`,
+`registrations`, `email-verifications`, `login`, `refresh`,
+`password-reset-requests`, and `password-resets`. Every other route requires
+authentication. A new public endpoint must be added here and in
+`docs/api-specification.md` in the same change.
 
 ### BullMQ workers
 
@@ -179,13 +183,24 @@ npm run test --workspace @ruach/worker --workspace @ruach/notification-worker
 npm run db:generate
 npm run db:validate
 npm run db:migration:check
+npm run db:migrate
 npm run infra:up
 npm run db:test:setup
 npm run db:seed
+npm run db:seed:test
 ```
 
 `db:test:setup` rejects non-local URLs and database names that do not end in
-`_test`. No product models or migrations exist in Milestone 1.
+`_test`. `db:migrate` applies pending migrations to the database that
+`DATABASE_URL` names, and `db:seed:test` seeds the one that `TEST_DATABASE_URL`
+names. The seed is find-or-create except for the demo deployment, which it adds
+whenever the demo user has none left in `PENDING`: re-running it against a
+database where the worker has moved that deployment on adds another. Every
+script that loads an environment file prefers `.env` over `.env.example`; set
+`RUACH_ENV_FILE` to run another file instead, which is how the documented
+`.env.example` configuration can be run on a machine that has a personal
+`.env`. Product models and migrations live in `packages/database/prisma`; run
+`npm run db:generate` after changing the schema.
 
 ### Jest and Playwright
 
@@ -194,8 +209,19 @@ npm run test:node
 npm run test --workspace @ruach/e2e
 ```
 
-The Playwright M1 smoke test does not launch a browser. Install browser binaries
-only when an approved browser-based test is added.
+Without `RUN_INTEGRATION_TESTS=true`, Playwright runs only
+`tests/e2e/tests/foundation.spec.ts` and does not launch a browser. With it set,
+the API specs run against a live stack. To bring one up: `npm run infra:up`,
+`npm run db:test:setup`, `npm run db:seed:test`, then start the API, the worker
+and the notification worker on the test database, each as
+`npm exec -- node scripts/with-env.mjs --test-database npm run start --workspace @ruach/<name>`,
+and wait until `/health/ready` answers on ports 3001, 3002 and 3003. The suite
+reads each trader's verification mail from Mailpit. The dashboard browser
+suites and the staff API suites are skipped unless the `E2E_*` staff
+credentials are set, and nothing in the repository creates staff accounts; when
+they are set, `admin-dashboard.spec.ts` needs Chromium and the admin dashboard
+on `http://localhost:4000`. The CI job `End-to-end tests` runs this same
+procedure.
 
 ### Flutter Android application
 
@@ -226,7 +252,7 @@ python -m compileall -q agents
 python -m pytest agents
 ```
 
-Run foundation processes only when their health ports are free:
+Run the agent processes only when their health ports are free:
 
 ```powershell
 python -m ruach_terminal_agent
@@ -245,8 +271,10 @@ npm run db:seed
 npm run infra:down
 ```
 
-`infra:up` waits for PostgreSQL, Redis, MinIO, Mailpit, and ClamAV to become
-healthy, then creates or verifies the private local artifact bucket.
+`infra:up` waits for PostgreSQL, Redis, S3Mock (local S3 test double), Mailpit,
+and ClamAV to become healthy, then creates or verifies the private local
+artifact bucket. Object storage has no console UI; the bucket is ephemeral
+and re-uploads are needed after `infra:down`.
 
 Contributors must run every command relevant to their change before finishing
 and record commands and outcomes in the final structured report.

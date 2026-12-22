@@ -10,13 +10,13 @@ resource "aws_instance" "terminal" {
   vpc_security_group_ids = [var.security_group_id]
 
   user_data_base64 = base64encode(templatefile("${path.module}/userdata.tftpl", {
-    api_endpoint        = var.api_endpoint
-    deployment_id       = var.deployment_id
-    s3_bucket           = var.s3_bucket
-    s3_region           = var.s3_region
-    log_group           = var.cloudwatch_log_group
-    aws_region          = var.aws_region
-    agent_token_secret  = var.agent_token_secret_arn
+    api_endpoint       = var.api_endpoint
+    deployment_id      = var.deployment_id
+    s3_bucket          = var.s3_bucket
+    s3_region          = var.s3_region
+    log_group          = var.cloudwatch_log_group
+    aws_region         = var.aws_region
+    agent_token_secret = var.agent_token_secret_arn
   }))
 
   root_block_device {

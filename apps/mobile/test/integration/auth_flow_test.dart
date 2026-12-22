@@ -3,8 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:ruachtrader_mobile/design_system.dart';
 import 'package:ruachtrader_mobile/services/api_service.dart';
-import 'package:ruachtrader_mobile/services/websocket_service.dart';
-import 'package:ruachtrader_mobile/services/notification_service.dart';
 import 'package:ruachtrader_mobile/providers/auth_provider.dart';
 import 'package:ruachtrader_mobile/providers/accounts_provider.dart';
 import 'package:ruachtrader_mobile/providers/artifacts_provider.dart';
@@ -16,19 +14,15 @@ import 'package:ruachtrader_mobile/router.dart';
 
 Widget createIntegrationApp({String? initialRoute}) {
   final api = MockApiService();
-  final ws = WebSocketService();
-  final notif = NotificationService();
 
   return MultiProvider(
     providers: [
       Provider<ApiService>.value(value: api),
-      Provider<WebSocketService>.value(value: ws),
-      Provider<NotificationService>.value(value: notif),
       ChangeNotifierProvider(create: (_) => AuthProvider(api)),
       ChangeNotifierProvider(create: (_) => AccountsProvider(api)),
       ChangeNotifierProvider(create: (_) => ArtifactsProvider(api)),
       ChangeNotifierProvider(create: (_) => DeploymentsProvider(api)),
-      ChangeNotifierProvider(create: (_) => DashboardProvider(api, ws)),
+      ChangeNotifierProvider(create: (_) => DashboardProvider(api)),
       ChangeNotifierProvider(create: (_) => NotificationsProvider(api)),
       ChangeNotifierProvider(create: (_) => WizardProvider()),
     ],
@@ -173,6 +167,14 @@ void main() {
       expect(wizard.selectedVersionId, equals('v1'));
       expect(wizard.selectedSymbol, equals('GBPUSD'));
       expect(wizard.selectedTimeframe, equals('H4'));
+      // Selections alone are not complete: without risk limits a deployment
+      // would run unmonitored.
+      expect(wizard.hasRequiredSelections, true);
+      expect(wizard.isComplete, false);
+
+      wizard.setMaxDailyLossInput('500.00');
+      wizard.setMaxAccountDrawdownInput('1000');
+
       expect(wizard.isComplete, true);
     });
 
@@ -195,8 +197,7 @@ void main() {
       WidgetTester tester,
     ) async {
       final api = MockApiService();
-      final ws = WebSocketService();
-      final dash = DashboardProvider(api, ws);
+      final dash = DashboardProvider(api);
 
       expect(dash.data.activeDeployments, equals(0));
 
@@ -243,6 +244,18 @@ void main() {
       expect(auth.isAuthenticated, false);
       expect(auth.user, isNull);
     });
+
+    testWidgets('auth provider clears in-memory session when logout fails', (
+      WidgetTester tester,
+    ) async {
+      final api = _FailingLogoutApi();
+      final auth = AuthProvider(api);
+      await auth.login(email: 't@t.com', password: 'p');
+
+      await expectLater(auth.logout(), throwsException);
+
+      expect(auth.user, isNull);
+    });
   });
 
   group('Secure storage and password handling', () {
@@ -259,4 +272,11 @@ void main() {
       }
     });
   });
+}
+
+class _FailingLogoutApi extends MockApiService {
+  @override
+  Future<void> logout() async {
+    throw Exception('offline');
+  }
 }

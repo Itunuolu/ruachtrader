@@ -84,8 +84,9 @@ export class DemoVerificationService {
         brokerServer: { include: { broker: true } },
       },
     });
-    if (!account) throw new NotFoundException('Trading account not found');
-    if (account.userId !== userId) throw new ForbiddenException();
+    if (!account || account.userId !== userId) {
+      throw new NotFoundException('Trading account not found');
+    }
     if (account.status === 'REMOVED') {
       throw new ConflictException('Removed trading accounts cannot be verified');
     }
@@ -102,8 +103,10 @@ export class DemoVerificationService {
       where: { id: input.deploymentId },
       include: { terminalInstance: true },
     });
-    if (!deployment) throw new NotFoundException('Deployment not found');
-    if (deployment.userId !== userId || deployment.accountId !== accountId) {
+    if (!deployment || deployment.userId !== userId) {
+      throw new NotFoundException('Deployment not found');
+    }
+    if (deployment.accountId !== accountId) {
       throw new ForbiddenException('Deployment does not belong to this account');
     }
     if (!['STOPPED', 'QUARANTINED'].includes(deployment.status)) {
