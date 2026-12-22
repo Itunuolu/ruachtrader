@@ -16,7 +16,19 @@ if (!command) {
 const repositoryRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const localEnvPath = resolve(repositoryRoot, '.env');
 const exampleEnvPath = resolve(repositoryRoot, '.env.example');
-const envPath = existsSync(localEnvPath) ? localEnvPath : exampleEnvPath;
+// A personal `.env` wins over the documented one. Naming a file in
+// RUACH_ENV_FILE runs that one instead, which is how CI, and anyone who has
+// a `.env` of their own, can run exactly the documented configuration.
+const requestedEnvFile = process.env['RUACH_ENV_FILE'];
+const envPath =
+  requestedEnvFile !== undefined && requestedEnvFile !== ''
+    ? resolve(repositoryRoot, requestedEnvFile)
+    : existsSync(localEnvPath)
+      ? localEnvPath
+      : exampleEnvPath;
+if (!existsSync(envPath)) {
+  throw new Error(`Environment file not found: ${envPath}`);
+}
 const loaded = {};
 
 for (const rawLine of readFileSync(envPath, 'utf8').split(/\r?\n/u)) {

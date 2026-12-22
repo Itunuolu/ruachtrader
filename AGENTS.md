@@ -183,13 +183,23 @@ npm run test --workspace @ruach/worker --workspace @ruach/notification-worker
 npm run db:generate
 npm run db:validate
 npm run db:migration:check
+npm run db:migrate
 npm run infra:up
 npm run db:test:setup
 npm run db:seed
+npm run db:seed:test
 ```
 
 `db:test:setup` rejects non-local URLs and database names that do not end in
-`_test`. Product models and migrations live in `packages/database/prisma`; run
+`_test`. `db:migrate` applies pending migrations to the database that
+`DATABASE_URL` names, and `db:seed:test` seeds the one that `TEST_DATABASE_URL`
+names. The seed is find-or-create except for the demo deployment, which it adds
+whenever the demo user has none left in `PENDING`: re-running it against a
+database where the worker has moved that deployment on adds another. Every
+script that loads an environment file prefers `.env` over `.env.example`; set
+`RUACH_ENV_FILE` to run another file instead, which is how the documented
+`.env.example` configuration can be run on a machine that has a personal
+`.env`. Product models and migrations live in `packages/database/prisma`; run
 `npm run db:generate` after changing the schema.
 
 ### Jest and Playwright
@@ -201,9 +211,17 @@ npm run test --workspace @ruach/e2e
 
 Without `RUN_INTEGRATION_TESTS=true`, Playwright runs only
 `tests/e2e/tests/foundation.spec.ts` and does not launch a browser. With it set,
-the API specs run against a live stack on `http://localhost:3001`, and
-`admin-dashboard.spec.ts` drives Chromium against the admin dashboard on
-`http://localhost:4000` unless the `E2E_*` staff credentials are unset.
+the API specs run against a live stack. To bring one up: `npm run infra:up`,
+`npm run db:test:setup`, `npm run db:seed:test`, then start the API, the worker
+and the notification worker on the test database, each as
+`npm exec -- node scripts/with-env.mjs --test-database npm run start --workspace @ruach/<name>`,
+and wait until `/health/ready` answers on ports 3001, 3002 and 3003. The suite
+reads each trader's verification mail from Mailpit. The dashboard browser
+suites and the staff API suites are skipped unless the `E2E_*` staff
+credentials are set, and nothing in the repository creates staff accounts; when
+they are set, `admin-dashboard.spec.ts` needs Chromium and the admin dashboard
+on `http://localhost:4000`. The CI job `End-to-end tests` runs this same
+procedure.
 
 ### Flutter Android application
 

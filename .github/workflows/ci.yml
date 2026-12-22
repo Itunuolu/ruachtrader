@@ -133,7 +133,7 @@ jobs:
   python-tests:
     name: Python tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     needs: [python-typecheck]
     steps:
       - uses: actions/checkout@v5
@@ -143,7 +143,7 @@ jobs:
           cache: pip
       - run: python -m pip install --requirement requirements-dev.txt
       - run: python -m pip install -e agents/common -e agents/terminal-agent -e agents/simulated-terminal-agent -e agents/host-control-service
-      - run: python -m pytest agents --co
+      - run: python -m pytest agents
         env:
           RUACH_ENV: test
 
@@ -233,6 +233,8 @@ jobs:
       - run: npm run db:test:setup
       - run: npm run db:seed
       - run: npm run migration-rollback-check
+      - name: ClamAV - scan through the real daemon
+        run: npm run test:clamav
       - if: always()
         run: npm run infra:down
 
@@ -257,25 +259,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [build, infrastructure]
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: ruachtrader_test
-          POSTGRES_PASSWORD: change_me_local_postgres
-          POSTGRES_USER: ruach_local
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7.4-alpine
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
@@ -286,21 +269,74 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: dist
-      - name: Setup test database
-        run: npm run db:test:setup
-        env:
-          TEST_DATABASE_URL: postgresql://ruach_local:change_me_local_postgres@postgres:5432/ruachtrader_test?schema=public
-      - name: Seed test data
-        run: npm run db:seed
-        env:
-          DATABASE_URL: postgresql://ruach_local:change_me_local_postgres@postgres:5432/ruachtrader_test?schema=public
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+      # The whole compose stack: the API needs PostgreSQL, Redis, S3Mock and
+      # Mailpit, and an EA becomes READY only once the worker has scanned it
+      # with ClamAV.
+      - run: npm run infra:up
+      - name: Prepare the test database
+        run: |
+          npm run db:test:setup
+          npm run db:seed:test
+      - name: Start the API and the workers on the test database
+        run: |
+          mkdir -p "$RUNNER_TEMP/ruach"
+          for service in api worker notification-worker; do
+            node scripts/with-env.mjs --test-database \
+              npm run start --workspace "@ruach/$service" \
+              > "$RUNNER_TEMP/ruach/$service.log" 2>&1 &
+          done
+      - name: Wait for the API and the workers
+        run: |
+          for attempt in $(seq 1 60); do
+            ready=true
+            for port in 3001 3002 3003; do
+              curl --fail --silent "http://127.0.0.1:$port/health/ready" > /dev/null || ready=false
+            done
+            if [ "$ready" = true ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The API or a worker did not become ready within two minutes." >&2
+          exit 1
+      # The dashboard browser suites and the staff API suites stay skipped:
+      # nothing in the repository creates the staff accounts they sign in
+      # with, so no browser is installed here.
+      - name: Run the suite against the live stack
         working-directory: tests/e2e
-      - name: Run Playwright E2E tests
+        env:
+          RUN_INTEGRATION_TESTS: 'true'
         run: npx playwright test
-        working-directory: tests/e2e
-        env:
-          DATABASE_URL: postgresql://ruach_local:change_me_local_postgres@postgres:5432/ruachtrader_test?schema=public
-          REDIS_URL: redis://redis:6379
-          ADMIN_BASE_URL: http://localhost:4000
+      - name: Test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: tests/e2e/test-results/
+          retention-days: 7
+      - name: Service logs
+        if: failure()
+        run: cat "$RUNNER_TEMP"/ruach/*.log
+      - if: always()
+        run: npm run infra:down
+
+  terraform:
+    name: Terraform format & validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - name: Formatting
+        run: terraform fmt -check -recursive -diff infrastructure
+      - name: Validation
+        run: |
+          for directory in infrastructure/staging infrastructure/modules/windows-terminal; do
+            echo "::group::terraform validate $directory"
+            (
+              cd "$directory"
+              terraform init -backend=false -input=false
+              terraform validate
+            )
+            echo "::endgroup::"
+          done
