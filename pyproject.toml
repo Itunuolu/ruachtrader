@@ -15,6 +15,10 @@ target-version = "py312"
 select = ["B", "E", "F", "I", "RUF", "UP"]
 
 [tool.mypy]
+# The agents run only on Windows. Type-check for it on every machine, so that
+# a Linux CI runner sees the same Windows-only names (winreg, ctypes.WinDLL,
+# subprocess.STARTUPINFO) as the hosts the agents are built for.
+platform = "win32"
 check_untyped_defs = true
 disallow_any_generics = true
 disallow_incomplete_defs = true

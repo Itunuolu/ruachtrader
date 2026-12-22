@@ -43,7 +43,7 @@
     "lint:python": "node scripts/run-python.mjs ruff check agents",
     "lint:mobile": "node scripts/run-in.mjs apps/mobile flutter analyze",
     "typecheck": "npm run typecheck:node && npm run typecheck:python",
-    "typecheck:node": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "typecheck:node": "npm run db:generate && npm run build:packages && npm run typecheck --workspaces --if-present",
     "typecheck:python": "node scripts/run-python.mjs mypy -p ruach_agent_common -p ruach_terminal_agent -p ruach_simulated_terminal_agent -p ruach_host_control_service",
     "build": "npm run build:node && npm run build:python && npm run build:mobile",
     "build:node": "npm run db:generate && npm run build:packages && npm run build --workspace @ruach/api --workspace @ruach/notification-worker --workspace @ruach/worker --workspace @ruach/admin",
