@@ -3,7 +3,7 @@ import type { PrismaClient } from '@ruach/database' with { 'resolution-mode': 'i
 import type { AuditSink } from '@ruach/audit';
 
 function createMockPrisma(): PrismaClient {
-  return {
+  const prisma = {
     device: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -15,14 +15,14 @@ function createMockPrisma(): PrismaClient {
     refreshToken: {
       updateMany: jest.fn(),
     },
-    $transaction: jest.fn(async (fns: unknown[]) => {
-      const results = [];
-      for (const fn of fns) {
-        if (typeof fn === 'function') {
-          results.push(await fn());
-        }
-      }
-      return results;
+  };
+  return {
+    ...prisma,
+    // An interactive transaction runs against the same mocks. A batch is
+    // only recorded: its statements are Prisma promises, not functions.
+    $transaction: jest.fn(async (statements: unknown) => {
+      if (typeof statements !== 'function') return [];
+      return (statements as (tx: unknown) => Promise<unknown>)(prisma);
     }),
   } as unknown as PrismaClient;
 }
@@ -32,6 +32,8 @@ function createMockAudit(): AuditSink {
     append: jest.fn().mockResolvedValue('audit-id'),
   };
 }
+
+const session = 'session-1';
 
 describe('DeviceService', () => {
   let service: DeviceService;
@@ -53,10 +55,14 @@ describe('DeviceService', () => {
         deviceLabel: 'My Phone',
       });
 
-      const result = await service.registerDevice('user-1', {
-        platform: 'android',
-        deviceLabel: 'My Phone',
-      });
+      const result = await service.registerDevice(
+        'user-1',
+        {
+          platform: 'android',
+          deviceLabel: 'My Phone',
+        },
+        session,
+      );
 
       expect(result.id).toBe('device-1');
       expect(result.status).toBe('ACTIVE');
@@ -65,15 +71,52 @@ describe('DeviceService', () => {
       );
     });
 
+    it('binds the session that registered the device to it', async () => {
+      (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.device.create as jest.Mock).mockResolvedValue({ id: 'device-1' });
+
+      await service.registerDevice('user-1', { platform: 'android' }, session);
+
+      expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+        where: { id: session, userId: 'user-1', revokedAt: null },
+        data: { deviceId: 'device-1' },
+      });
+    });
+
+    it('binds the session in the same transaction as the device', async () => {
+      (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.device.create as jest.Mock).mockResolvedValue({ id: 'device-1' });
+
+      await service.registerDevice('user-1', { platform: 'android' }, session);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.device.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('binds no session when the device cannot be saved', async () => {
+      (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.device.create as jest.Mock).mockRejectedValue(new Error('storage'));
+
+      await expect(
+        service.registerDevice('user-1', { platform: 'android' }, session),
+      ).rejects.toThrow('storage');
+
+      expect(prisma.userSession.updateMany).not.toHaveBeenCalled();
+      expect(audit.append).not.toHaveBeenCalled();
+    });
+
     it('rejects when user already has active device', async () => {
       (prisma.device.findFirst as jest.Mock).mockResolvedValue({
         id: 'existing',
         status: 'ACTIVE',
       });
 
-      await expect(service.registerDevice('user-1', { platform: 'android' })).rejects.toThrow(
-        'User already has an active device',
-      );
+      await expect(
+        service.registerDevice('user-1', { platform: 'android' }, session),
+      ).rejects.toThrow('User already has an active device');
+
+      expect(prisma.device.create).not.toHaveBeenCalled();
+      expect(prisma.userSession.updateMany).not.toHaveBeenCalled();
     });
 
     it('updates pending device instead of creating new', async () => {
@@ -86,13 +129,31 @@ describe('DeviceService', () => {
         deviceLabel: null,
       });
 
-      const result = await service.registerDevice('user-1', {
-        platform: 'android',
-      });
+      const result = await service.registerDevice(
+        'user-1',
+        {
+          platform: 'android',
+        },
+        session,
+      );
 
       expect(result.id).toBe('pending-1');
       expect(prisma.device.update).toHaveBeenCalled();
       expect(prisma.device.create).not.toHaveBeenCalled();
+    });
+
+    it('binds the session to an activated pending device', async () => {
+      (prisma.device.findFirst as jest.Mock)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'pending-1', status: 'PENDING' });
+      (prisma.device.update as jest.Mock).mockResolvedValue({ id: 'pending-1' });
+
+      await service.registerDevice('user-1', { platform: 'android' }, session);
+
+      expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+        where: { id: session, userId: 'user-1', revokedAt: null },
+        data: { deviceId: 'pending-1' },
+      });
     });
   });
 
@@ -152,52 +213,74 @@ describe('DeviceService', () => {
     });
   });
 
+  // A revocation ends every session bound to the device and the session
+  // asking for it. The asking session is the device's own even when it was
+  // opened before the device was registered, which is how a first login goes.
   describe('revokeDevice', () => {
-    it('revokes device and all associated sessions', async () => {
+    beforeEach(() => {
       (prisma.device.findFirst as jest.Mock).mockResolvedValue({
         id: 'd1',
         status: 'ACTIVE',
       });
       (prisma.device.update as jest.Mock).mockResolvedValue({});
-      (prisma.userSession.updateMany as jest.Mock).mockResolvedValue({});
-      (prisma.refreshToken.updateMany as jest.Mock).mockResolvedValue({});
+      (prisma.userSession.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
+      (prisma.refreshToken.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
+    });
 
-      await service.revokeDevice('user-1');
+    it('revokes device and all associated sessions', async () => {
+      await service.revokeDevice('user-1', session);
 
-      expect(prisma.device.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'd1' },
-          data: expect.objectContaining({ status: 'REVOKED' }),
-        }),
-      );
+      expect(prisma.device.update).toHaveBeenCalledWith({
+        where: { id: 'd1' },
+        data: { status: 'REVOKED', revokedAt: expect.any(Date) },
+      });
       expect(audit.append).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'DEVICE_REVOKED' }),
       );
     });
 
-    it('throws when no active device', async () => {
+    it('throws when no active device and writes nothing', async () => {
       (prisma.device.findFirst as jest.Mock).mockResolvedValue(null);
 
-      await expect(service.revokeDevice('user-1')).rejects.toThrow('No active device found');
+      await expect(service.revokeDevice('user-1', session)).rejects.toThrow(
+        'No active device found',
+      );
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(audit.append).not.toHaveBeenCalled();
     });
 
-    it('revokes sessions tied to the device', async () => {
-      (prisma.device.findFirst as jest.Mock).mockResolvedValue({
-        id: 'd1',
-        status: 'ACTIVE',
+    it('ends every session bound to the device and the one asking', async () => {
+      await service.revokeDevice('user-1', session);
+
+      expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-1',
+          OR: [{ deviceId: 'd1' }, { id: session }],
+          revokedAt: null,
+        },
+        data: { revokedAt: expect.any(Date), revokeReason: 'DEVICE_REVOKED' },
       });
-      (prisma.device.update as jest.Mock).mockResolvedValue({});
-      (prisma.userSession.updateMany as jest.Mock).mockResolvedValue({});
-      (prisma.refreshToken.updateMany as jest.Mock).mockResolvedValue({});
+    });
 
-      await service.revokeDevice('user-1');
+    it('revokes the refresh tokens of exactly those sessions', async () => {
+      await service.revokeDevice('user-1', session);
 
-      expect(prisma.userSession.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ deviceId: 'd1' }),
-          data: expect.objectContaining({ revokeReason: 'DEVICE_REVOKED' }),
-        }),
-      );
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: {
+          session: { userId: 'user-1', OR: [{ deviceId: 'd1' }, { id: session }] },
+          revokedAt: null,
+        },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('saves the device, the sessions and the tokens in one transaction', async () => {
+      await service.revokeDevice('user-1', session);
+
+      const transactions = (prisma.$transaction as jest.Mock).mock.calls;
+      expect(transactions).toHaveLength(1);
+      expect(transactions[0]?.[0]).toHaveLength(3);
     });
   });
 });

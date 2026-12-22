@@ -36,6 +36,7 @@ export class DeviceService {
   public async registerDevice(
     userId: string,
     input: RegisterDeviceInput,
+    sessionId: string,
     correlationId?: string,
   ): Promise<{ id: string; status: string; deviceLabel: string | null }> {
     const existingActive = await this.prisma.device.findFirst({
@@ -50,48 +51,36 @@ export class DeviceService {
       where: { userId, status: 'PENDING' },
     });
 
-    if (existingPending) {
-      const device = await this.prisma.device.update({
-        where: { id: existingPending.id },
-        data: {
-          platform: input.platform,
-          status: 'ACTIVE',
-          boundAt: new Date(),
-          ...(input.publicKey !== undefined && { publicKey: input.publicKey }),
-          ...(input.keyAlgorithm !== undefined && { keyAlgorithm: input.keyAlgorithm }),
-          ...(input.deviceLabel !== undefined && { deviceLabel: input.deviceLabel }),
-          ...(input.appVersion !== undefined && { appVersion: input.appVersion }),
-          ...(input.osVersion !== undefined && { osVersion: input.osVersion }),
-          ...(input.appInstallationId !== undefined && {
-            appInstallationIdHash: hashToken(input.appInstallationId),
-          }),
-        },
+    const bound = {
+      status: 'ACTIVE' as const,
+      boundAt: new Date(),
+      ...(input.publicKey !== undefined && { publicKey: input.publicKey }),
+      ...(input.keyAlgorithm !== undefined && { keyAlgorithm: input.keyAlgorithm }),
+      ...(input.deviceLabel !== undefined && { deviceLabel: input.deviceLabel }),
+      ...(input.appVersion !== undefined && { appVersion: input.appVersion }),
+      ...(input.osVersion !== undefined && { osVersion: input.osVersion }),
+      ...(input.appInstallationId !== undefined && {
+        appInstallationIdHash: hashToken(input.appInstallationId),
+      }),
+    };
+
+    // The device and the session that bound it are saved together. A first
+    // login cannot name a device that does not exist yet, so the session is
+    // bound here; from then on revoking the device ends it.
+    const device = await this.prisma.$transaction(async (tx) => {
+      const saved = existingPending
+        ? await tx.device.update({
+            where: { id: existingPending.id },
+            data: { platform: input.platform, ...bound },
+          })
+        : await tx.device.create({
+            data: { userId, platform: input.platform, ...bound },
+          });
+      await tx.userSession.updateMany({
+        where: { id: sessionId, userId, revokedAt: null },
+        data: { deviceId: saved.id },
       });
-
-      await this.auditSink.append(
-        this.buildAuditFields('DEVICE_BOUND', userId, device.id, correlationId, {
-          platform: input.platform,
-        }),
-      );
-
-      return { id: device.id, status: device.status, deviceLabel: device.deviceLabel };
-    }
-
-    const device = await this.prisma.device.create({
-      data: {
-        userId,
-        platform: input.platform,
-        status: 'ACTIVE',
-        boundAt: new Date(),
-        ...(input.publicKey !== undefined && { publicKey: input.publicKey }),
-        ...(input.keyAlgorithm !== undefined && { keyAlgorithm: input.keyAlgorithm }),
-        ...(input.deviceLabel !== undefined && { deviceLabel: input.deviceLabel }),
-        ...(input.appVersion !== undefined && { appVersion: input.appVersion }),
-        ...(input.osVersion !== undefined && { osVersion: input.osVersion }),
-        ...(input.appInstallationId !== undefined && {
-          appInstallationIdHash: hashToken(input.appInstallationId),
-        }),
-      },
+      return saved;
     });
 
     await this.auditSink.append(
@@ -155,7 +144,11 @@ export class DeviceService {
     return { id: updated.id, deviceLabel: updated.deviceLabel ?? '' };
   }
 
-  public async revokeDevice(userId: string, correlationId?: string): Promise<void> {
+  public async revokeDevice(
+    userId: string,
+    sessionId: string,
+    correlationId?: string,
+  ): Promise<void> {
     const device = await this.prisma.device.findFirst({
       where: { userId, status: 'ACTIVE' },
     });
@@ -164,21 +157,24 @@ export class DeviceService {
       throw new NotFoundException('No active device found');
     }
 
+    // The sessions a revocation ends: every one bound to the device, and the
+    // one asking for it, which is the device's own even when it was opened
+    // before the device was registered.
+    const sessions = { userId, OR: [{ deviceId: device.id }, { id: sessionId }] };
+    const revokedAt = new Date();
+
     await this.prisma.$transaction([
       this.prisma.device.update({
         where: { id: device.id },
-        data: { status: 'REVOKED', revokedAt: new Date() },
+        data: { status: 'REVOKED', revokedAt },
       }),
       this.prisma.userSession.updateMany({
-        where: { userId, deviceId: device.id, revokedAt: null },
-        data: { revokedAt: new Date(), revokeReason: 'DEVICE_REVOKED' },
+        where: { ...sessions, revokedAt: null },
+        data: { revokedAt, revokeReason: 'DEVICE_REVOKED' },
       }),
       this.prisma.refreshToken.updateMany({
-        where: {
-          session: { userId, deviceId: device.id },
-          revokedAt: null,
-        },
-        data: { revokedAt: new Date() },
+        where: { session: sessions, revokedAt: null },
+        data: { revokedAt },
       }),
     ]);
 

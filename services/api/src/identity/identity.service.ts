@@ -486,6 +486,30 @@ export class IdentityService {
       });
     }
 
+    if (input.deviceId !== undefined) {
+      // A session may only name an active device of the signed-in account: it
+      // is what a later revocation of that device ends the session by.
+      const device = await this.prisma.device.findFirst({
+        where: { id: input.deviceId, userId: user.id, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (!device) {
+        await this.auditSink.append({
+          action: 'LOGIN_FAILED',
+          actorType: 'USER',
+          actorUserId: user.id,
+          targetType: 'USER',
+          targetId: user.id,
+          outcome: 'FAILED',
+          reasonCode: 'DEVICE_NOT_ACTIVE',
+          ...(correlationId !== undefined && { correlationId }),
+          ...(ipPrefixOrHash !== undefined && { sourceIpPrefixOrHash: ipPrefixOrHash }),
+          deviceId: input.deviceId,
+        });
+        throw new BadRequestException('Device is not active for this account');
+      }
+    }
+
     const familyId = generateToken(16);
     const session = await this.createSession(
       user.id,

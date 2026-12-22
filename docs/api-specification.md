@@ -135,6 +135,8 @@ Only this table is public. Health responses contain no dependency, version, host
 | `POST /v1/devices/replace` | `TRADER` + recent auth/proof | Revoke old device/sessions, activate new device |
 | `DELETE /v1/devices/current` | `TRADER` + recent auth | Revoke device and its sessions; audit/notify |
 
+As implemented, a session is bound to a device in two ways: when a login names an active device of the same account (any other device is refused with `400`), or when the session registers the device, which is how a first sign-in is covered. Revoking a device ends the sessions bound to it and the session that asked, together with their refresh tokens. Binding and replacement challenges and the recent-auth requirement on these routes are not implemented yet.
+
 Access tokens are short-lived. Refresh tokens rotate on every use and are stored only in Android secure storage or approved secure staff-session storage. Device private keys never leave the device.
 
 The Android client uses device-workspace bootstrap and exposes no login, signup, password, or email-verification page. Legacy human-authentication endpoints remain available for backward compatibility and administrative recovery, but are not part of the mobile navigation.
